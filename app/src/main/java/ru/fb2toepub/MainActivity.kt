@@ -1,4 +1,3 @@
-
 package ru.fb2toepub
 
 import android.app.Activity
@@ -21,10 +20,14 @@ import android.util.Xml
 import android.util.Base64
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayOutputStream
-import java.nio.charset.StandardCharsets
+import java.io.ByteArrayInputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
-import java.util.ArrayDeque
+import java.util.TimeZone
 import java.util.concurrent.Executors
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -37,7 +40,6 @@ class MainActivity : Activity() {
     private lateinit var convertButton: Button
     private lateinit var folderButton: Button
     private lateinit var fileButton: Button
-
     private val executor = Executors.newSingleThreadExecutor()
     private val pickCode = 100
     private val folderCode = 101
@@ -45,7 +47,6 @@ class MainActivity : Activity() {
     private val brown = Color.rgb(78, 43, 23)
     private val darkBrown = Color.rgb(48, 25, 14)
     private val gold = Color.rgb(177, 127, 55)
-    private val parchment = Color.rgb(225, 195, 139)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -72,7 +73,6 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_HORIZONTAL
         }
 
-        val parchmentView = ParchmentView(this)
         val paper = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(22, 28, 22, 28)
@@ -119,13 +119,19 @@ class MainActivity : Activity() {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "*/*"
                 putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
             }
             startActivityForResult(intent, pickCode)
         }
 
         folderButton = makeButton("✧  ВЫБРАТЬ ПАПКУ СОХРАНЕНИЯ")
         folderButton.setOnClickListener {
-            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            }
             startActivityForResult(intent, folderCode)
         }
 
@@ -138,7 +144,11 @@ class MainActivity : Activity() {
             setPadding(4, 22, 4, 18)
         }
 
-        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+        progress = ProgressBar(
+            this,
+            null,
+            android.R.attr.progressBarStyleHorizontal
+        ).apply {
             max = 100
             progress = 0
             progressTintList = android.content.res.ColorStateList.valueOf(brown)
@@ -156,7 +166,6 @@ class MainActivity : Activity() {
         paper.addView(status)
         paper.addView(progress)
         paper.addView(convertButton)
-
         paper.addView(TextView(this).apply {
             text = "\n❧  LIBRARY OF DIGITAL BOOKS  ❧"
             textSize = 11f
@@ -172,7 +181,6 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
-
         scroll.addView(content)
         root.addView(
             scroll,
@@ -182,7 +190,6 @@ class MainActivity : Activity() {
                 1f
             )
         )
-
         setContentView(root)
     }
 
@@ -213,41 +220,56 @@ class MainActivity : Activity() {
         }
     }
 
+    @Deprecated("Deprecated in Android API, retained for compatibility")
     override fun onActivityResult(
         requestCode: Int,
         resultCode: Int,
         data: Intent?
     ) {
         super.onActivityResult(requestCode, resultCode, data)
-
         if (resultCode != RESULT_OK || data == null) return
 
         if (requestCode == pickCode) {
             files.clear()
-
             val clip = data.clipData
             if (clip != null) {
                 for (i in 0 until clip.itemCount) {
-                    files.add(clip.getItemAt(i).uri)
+                    val uri = clip.getItemAt(i).uri
+                    files.add(uri)
+                    try {
+                        contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    } catch (_: Exception) {
+                    }
                 }
             } else {
-                data.data?.let { files.add(it) }
+                data.data?.let { uri ->
+                    files.add(uri)
+                    try {
+                        contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    } catch (_: Exception) {
+                    }
+                }
             }
-
             status.text = "Выбрано книг: ${files.size}"
             updateButton()
         }
 
         if (requestCode == folderCode) {
-            folder = data.data
+            val selectedFolder = data.data ?: return
+            folder = selectedFolder
             try {
-                contentResolver.takePersistableUriPermission(
-                    data.data!!,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
-            } catch (_: Exception) {}
-
+                val flags = data.flags and
+                    (Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                contentResolver.takePersistableUriPermission(selectedFolder, flags)
+            } catch (_: Exception) {
+            }
             folderButton.text = "✓  ПАПКА СОХРАНЕНИЯ ВЫБРАНА"
             updateButton()
         }
@@ -263,7 +285,7 @@ class MainActivity : Activity() {
         if (files.isEmpty() || folder == null) return
 
         val queue = files.toList()
-        val destination = folder!!
+        val destination = folder ?: return
 
         convertButton.isEnabled = false
         fileButton.isEnabled = false
@@ -277,21 +299,18 @@ class MainActivity : Activity() {
 
             for ((index, uri) in queue.withIndex()) {
                 runOnUiThread {
-                    status.text =
-                        "Обрабатываю книгу ${index + 1} из ${queue.size}…"
+                    status.text = "Обрабатываю книгу ${index + 1} из ${queue.size}…"
                     progress.progress = index * 100 / queue.size
                 }
 
                 try {
-                    val xml = contentResolver.openInputStream(uri)
-                        ?.bufferedReader(Charsets.UTF_8)
-                        ?.use { it.readText() }
+                    val sourceBytes = contentResolver.openInputStream(uri)
+                        ?.use { it.readBytes() }
                         ?: throw Exception("Не удалось прочитать файл")
 
-                    val book = Fb2Parser.parse(xml)
+                    val book = Fb2Parser.parse(sourceBytes)
                     val epub = EpubWriter.create(book)
                     val filename = safeFilename(book.title) + ".epub"
-
                     saveToFolder(destination, filename, epub)
                     success++
                 } catch (e: Exception) {
@@ -317,7 +336,7 @@ class MainActivity : Activity() {
                         errors.take(8).joinToString("\n")
                     }
 
-                convertButton.isEnabled = true
+                convertButton.isEnabled = files.isNotEmpty() && folder != null
                 fileButton.isEnabled = true
                 folderButton.isEnabled = true
 
@@ -337,37 +356,35 @@ class MainActivity : Activity() {
             .ifBlank { "book" }
     }
 
-    private fun saveToFolder(
-        tree: Uri,
-        filename: String,
-        bytes: ByteArray
-    ) {
+    private fun saveToFolder(tree: Uri, filename: String, bytes: ByteArray) {
         val parent = DocumentsContract.buildDocumentUriUsingTree(
             tree,
             DocumentsContract.getTreeDocumentId(tree)
         )
 
-        val existing = contentResolver.query(
+        val existingNames = mutableSetOf<String>()
+        contentResolver.query(
             parent,
-            arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-            null, null, null
-        )
-
-        var finalName = filename
-        var number = 1
-
-        existing?.use { cursor ->
+            arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
             val column = cursor.getColumnIndex(
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME
             )
-            while (cursor.moveToNext()) {
-                if (column >= 0 && cursor.getString(column) == finalName) {
-                    finalName = filename.removeSuffix(".epub") +
-                        "_$number.epub"
-                    number++
+            if (column >= 0) {
+                while (cursor.moveToNext()) {
+                    existingNames.add(cursor.getString(column))
                 }
             }
+        }
+
+        var finalName = filename
+        var number = 1
+        while (existingNames.contains(finalName)) {
+            finalName = filename.removeSuffix(".epub") + "_$number.epub"
+            number++
         }
 
         val document = DocumentsContract.createDocument(
@@ -377,9 +394,18 @@ class MainActivity : Activity() {
             finalName
         ) ?: throw Exception("Не удалось создать файл $finalName")
 
-        contentResolver.openOutputStream(document, "w")?.use {
-            it.write(bytes)
-        } ?: throw Exception("Не удалось записать $finalName")
+        try {
+            contentResolver.openOutputStream(document, "w")?.use {
+                it.write(bytes)
+                it.flush()
+            } ?: throw Exception("Не удалось записать $finalName")
+        } catch (e: Exception) {
+            try {
+                DocumentsContract.deleteDocument(contentResolver, document)
+            } catch (_: Exception) {
+            }
+            throw e
+        }
     }
 
     override fun onDestroy() {
@@ -394,7 +420,10 @@ class ParchmentView(context: android.content.Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         paint.shader = LinearGradient(
-            0f, 0f, width.toFloat(), height.toFloat(),
+            0f,
+            0f,
+            width.toFloat(),
+            height.toFloat(),
             intArrayOf(
                 Color.rgb(239, 217, 168),
                 Color.rgb(204, 165, 104),
@@ -414,431 +443,137 @@ data class TocEntry(
     val level: Int
 )
 
+data class BookImage(
+    val id: String,
+    val bytes: ByteArray,
+    val extension: String,
+    val mimeType: String
+)
+
 data class Book(
     val title: String,
     val author: String,
     val html: String,
     val toc: List<TocEntry>,
-    val cover: ByteArray?
+    val cover: BookImage?,
+    val images: List<BookImage>
 )
 
 object Fb2Parser {
 
-    private fun esc(s: String): String =
-        s.replace("&", "&amp;")
+    private fun esc(value: String): String =
+        value.replace("&", "&amp;")
             .replace("<", "&lt;")
             .replace(">", "&gt;")
             .replace("\"", "&quot;")
             .replace("'", "&apos;")
 
-    fun parse(xml: String): Book {
-        val p = Xml.newPullParser()
-        p.setInput(xml.reader())
+    private fun imageHref(parser: XmlPullParser): String {
+        return (parser.getAttributeValue(
+            "http://www.w3.org/1999/xlink",
+            "href"
+        ) ?: parser.getAttributeValue(null, "href") ?: "").removePrefix("#")
+    }
+
+    fun parse(bytes: ByteArray): Book {
+        val parser = Xml.newPullParser()
+        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
+        // Потоковый ввод позволяет XML-парсеру учесть encoding из FB2-заголовка.
+        parser.setInput(ByteArrayInputStream(bytes), null)
 
         var title = ""
-        var author = ""
+        val authorParts = mutableListOf<String>()
+        var inTitleInfo = false
+        var inBookTitle = false
+        var inAuthor = false
+        var inBody = false
+        var inCoverPage = false
         var coverRef = ""
-        var cover: ByteArray? = null
 
         val body = StringBuilder()
         val toc = mutableListOf<TocEntry>()
-        val binaries = HashMap<String, ByteArray>()
+        val binaries = linkedMapOf<String, ByteArray>()
+        val sectionStack = ArrayDeque<String>()
 
-        var inBody = false
-        var inTitle = false
-        var inAuthor = false
-        var inParagraph = false
-        var inHeading = false
-        var inBinary = false
-
-        val paragraph = StringBuilder()
-        val heading = StringBuilder()
-        val binaryText = StringBuilder()
+        var paragraph: StringBuilder? = null
+        var heading: StringBuilder? = null
         var binaryId = ""
-
-        var sectionLevel = 0
+        var inBinary = false
+        val binaryText = StringBuilder()
         var sectionCounter = 0
-        val sectionIds = ArrayDeque<String>()
+        var headingCounter = 0
+        var paragraphDepth = 0
 
-        while (p.eventType != XmlPullParser.END_DOCUMENT) {
-            when (p.eventType) {
+        while (parser.eventType != XmlPullParser.END_DOCUMENT) {
+            when (parser.eventType) {
                 XmlPullParser.START_TAG -> {
-                    when (p.name) {
-                        "book-title" -> inTitle = true
-                        "author" -> inAuthor = true
+                    when (parser.name) {
+                        "title-info" -> inTitleInfo = true
+                        "book-title" -> if (inTitleInfo) inBookTitle = true
+                        "author" -> if (inTitleInfo) {
+                            inAuthor = true
+                            authorParts.clear()
+                        }
+                        "first-name", "middle-name", "last-name", "nickname" ->
+                            if (inAuthor) authorParts.add("")
                         "body" -> inBody = true
-
-                        "section" -> if (inBody) {
-                            sectionLevel++
-                            sectionCounter++
-                            val id = "section$sectionCounter"
-                            sectionIds.push(id)
-                            body.append("<section>")
-                        }
-
-                        "title" -> if (inBody) {
-                            inHeading = true
-                            heading.setLength(0)
-                        }
-
-                        "p" -> if (inBody) {
-                            inParagraph = true
-                            paragraph.setLength(0)
-                        }
-
-                        "empty-line" -> if (inBody) {
-                            body.append("<p></p>")
-                        }
-
-                        "strong" -> if (inParagraph) paragraph.append("<strong>")
-                        "emphasis" -> if (inParagraph) paragraph.append("<em>")
-                        "strikethrough" -> if (inParagraph) paragraph.append("<s>")
-                        "sub" -> if (inParagraph) paragraph.append("<sub>")
-                        "sup" -> if (inParagraph) paragraph.append("<sup>")
-                        "code" -> if (inParagraph) paragraph.append("<code>")
-
+                        "coverpage" -> if (inTitleInfo) inCoverPage = true
                         "image" -> {
-                            if (coverRef.isEmpty()) {
-                                coverRef = p.getAttributeValue(
-                                    "http://www.w3.org/1999/xlink",
-                                    "href"
-                                )?.removePrefix("#") ?: ""
+                            val ref = imageHref(parser)
+                            if (inCoverPage && ref.isNotBlank()) coverRef = ref
+                            if (inBody && ref.isNotBlank()) {
+                                val safeId = ref.replace(Regex("[^A-Za-z0-9_.-]"), "_")
+                                paragraph?.append(
+                                    "<img src=\"images/${esc(safeId)}\" alt=\"Иллюстрация\"/>"
+                                )
                             }
                         }
-
+                        "section" -> if (inBody) {
+                            sectionCounter++
+                            val sectionId = "section$sectionCounter"
+                            sectionStack.addLast(sectionId)
+                            body.append("<section>")
+                        }
+                        "title" -> if (inBody) {
+                            heading = StringBuilder()
+                        }
+                        "p" -> if (inBody) {
+                            paragraph = StringBuilder()
+                            paragraphDepth++
+                        }
+                        "empty-line" -> if (inBody) body.append("<p></p>")
+                        "strong" -> paragraph?.append("<strong>")
+                        "emphasis" -> paragraph?.append("<em>")
+                        "strikethrough" -> paragraph?.append("<s>")
+                        "sub" -> paragraph?.append("<sub>")
+                        "sup" -> paragraph?.append("<sup>")
+                        "code" -> paragraph?.append("<code>")
+                        "a" -> {
+                            val href = parser.getAttributeValue(
+                                "http://www.w3.org/1999/xlink",
+                                "href"
+                            ) ?: parser.getAttributeValue(null, "href")
+                            if (href != null && paragraph != null) {
+                                paragraph.append("<a href=\"${esc(href)}\">")
+                            }
+                        }
                         "binary" -> {
                             inBinary = true
-                            binaryId = p.getAttributeValue(null, "id") ?: ""
+                            binaryId = parser.getAttributeValue(null, "id") ?: ""
                             binaryText.setLength(0)
                         }
                     }
                 }
 
                 XmlPullParser.TEXT, XmlPullParser.CDSECT -> {
-                    val t = p.text ?: ""
+                    val value = parser.text ?: ""
                     when {
-                        inBinary -> binaryText.append(t)
-                        inTitle -> title += t
-                        inAuthor -> author += t
-                        inParagraph -> paragraph.append(esc(t))
-                        inHeading -> heading.append(esc(t))
-                    }
-                }
-
-                XmlPullParser.END_TAG -> {
-                    when (p.name) {
-                        "book-title" -> inTitle = false
-                        "author" -> inAuthor = false
-                        "body" -> inBody = false
-
-                        "section" -> if (inBody && sectionLevel > 0) {
-                            body.append("</section>")
-                            if (!sectionIds.isEmpty()) sectionIds.pop()
-                            sectionLevel--
+                        inBinary -> binaryText.append(value)
+                        paragraph != null -> paragraph.append(esc(value))
+                        heading != null -> heading.append(esc(value))
+                        inBookTitle -> title += value
+                        inAuthor && authorParts.isNotEmpty() -> {
+                            authorParts[authorParts.lastIndex] =
+                                authorParts.last() + value
                         }
-
-                        "title" -> if (inHeading) {
-                            val headingText = heading.toString()
-                                .replace(Regex("<[^>]*>"), "")
-                            val id = if (!sectionIds.isEmpty()) {
-                                sectionIds.peek()
-                            } else {
-                                "heading${toc.size + 1}"
-                            }
-
-                            if (headingText.isNotBlank()) {
-                                toc.add(
-                                    TocEntry(
-                                        id,
-                                        headingText,
-                                        sectionLevel
-                                    )
-                                )
-                            }
-
-                            body.append("<h2 id=\"")
-                                .append(id)
-                                .append("\">")
-                                .append(heading)
-                                .append("</h2>")
-                            inHeading = false
-                        }
-
-                        "p" -> if (inParagraph) {
-                            body.append("<p>")
-                                .append(paragraph)
-                                .append("</p>")
-                            inParagraph = false
-                        }
-
-                        "strong" -> if (inParagraph) paragraph.append("</strong>")
-                        "emphasis" -> if (inParagraph) paragraph.append("</em>")
-                        "strikethrough" -> if (inParagraph) paragraph.append("</s>")
-                        "sub" -> if (inParagraph) paragraph.append("</sub>")
-                        "sup" -> if (inParagraph) paragraph.append("</sup>")
-                        "code" -> if (inParagraph) paragraph.append("</code>")
-
-                        "binary" -> {
-                            try {
-                                binaries[binaryId] = Base64.decode(
-                                    binaryText.toString(),
-                                    Base64.DEFAULT
-                                )
-                            } catch (_: Exception) {}
-                            inBinary = false
-                        }
-                    }
-                }
-            }
-            p.next()
-        }
-
-        cover = binaries[coverRef]
-
-        return Book(
-            title.trim().ifBlank { "Без названия" },
-            author.trim(),
-            body.toString(),
-            toc,
-            cover
-        )
-    }
-}
-
-object EpubWriter {
-object EpubWriter {
-
-    private fun esc(s: String): String =
-        s.replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace("\"", "&quot;")
-            .replace("'", "&apos;")
-
-    fun create(book: Book): ByteArray {
-        val output = ByteArrayOutputStream()
-        val zip = ZipOutputStream(output)
-
-        // Обязательный первый файл EPUB
-        val mimetype = "application/epub+zip".toByteArray(Charsets.UTF_8)
-        val crc = java.util.zip.CRC32().apply { update(mimetype) }
-
-        val mimeEntry = ZipEntry("mimetype").apply {
-            method = ZipEntry.STORED
-            size = mimetype.size.toLong()
-            compressedSize = mimetype.size.toLong()
-            crc = this@apply.let { crc.value }
-        }
-
-        zip.putNextEntry(mimeEntry)
-        zip.write(mimetype)
-        zip.closeEntry()
-
-        val uid = "urn:uuid:${UUID.randomUUID()}"
-
-        val hasCover = book.cover != null
-
-        val coverExtension = when {
-            !hasCover -> ""
-            book.cover!!.size >= 8 &&
-                book.cover[0] == 0x89.toByte() -> "png"
-            book.cover.size >= 3 &&
-                book.cover[0] == 0xFF.toByte() -> "jpg"
-            book.cover.size >= 6 &&
-                String(book.cover, 0, 3, Charsets.US_ASCII) == "GIF" -> "gif"
-            book.cover.size >= 12 &&
-                String(book.cover, 8, 4, Charsets.US_ASCII) == "WEBP" -> "webp"
-            else -> "jpg"
-        }
-
-        val coverMime = when (coverExtension) {
-            "png" -> "image/png"
-            "gif" -> "image/gif"
-            "webp" -> "image/webp"
-            else -> "image/jpeg"
-        }
-
-        val navItems = book.toc.mapIndexed { index, item ->
-            val headingId = esc(item.id)
-            val headingTitle = esc(item.title)
-
-            """<li><a href="book.xhtml#$headingId">$headingTitle</a></li>"""
-        }.joinToString("\n")
-
-        val coverManifest = if (hasCover) {
-            """<item id="cover-image" href="images/cover.$coverExtension" media-type="$coverMime" properties="cover-image"/>"""
-        } else ""
-
-        val coverPageManifest = if (hasCover) {
-            """<item id="cover-page" href="cover.xhtml" media-type="application/xhtml+xml"/>"""
-        } else ""
-
-        val coverSpine = if (hasCover) {
-            """<itemref idref="cover-page"/>"""
-        } else ""
-
-        val coverPage = if (hasCover) {
-            """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <html xmlns="http://www.w3.org/1999/xhtml">
-            <head>
-                <title>Обложка</title>
-                <meta charset="UTF-8"/>
-                <style>
-                    body { margin: 0; text-align: center; }
-                    img { max-width: 100%; max-height: 95vh; }
-                </style>
-            </head>
-            <body>
-                <img src="images/cover.$coverExtension" alt="Обложка книги"/>
-            </body>
-            </html>
-            """.trimIndent()
-        } else ""
-
-        val container = """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <container version="1.0"
-                xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
-                <rootfiles>
-                    <rootfile full-path="OEBPS/content.opf"
-                        media-type="application/oebps-package+xml"/>
-                </rootfiles>
-            </container>
-        """.trimIndent()
-
-        val nav = """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <html xmlns="http://www.w3.org/1999/xhtml"
-                xmlns:epub="http://www.idpf.org/2007/ops">
-            <head>
-                <title>Содержание</title>
-                <meta charset="UTF-8"/>
-            </head>
-            <body>
-                <nav epub:type="toc" id="toc">
-                    <h1>Содержание</h1>
-                    <ol>
-                        $navItems
-                    </ol>
-                </nav>
-            </body>
-            </html>
-        """.trimIndent()
-
-        val content = """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <html xmlns="http://www.w3.org/1999/xhtml">
-            <head>
-                <title>${esc(book.title)}</title>
-                <meta charset="UTF-8"/>
-                <style>
-                    body {
-                        font-family: serif;
-                        line-height: 1.5;
-                        margin: 5%;
-                        text-align: justify;
-                    }
-                    h1, h2, h3 {
-                        text-align: center;
-                        margin-top: 1.5em;
-                    }
-                    p {
-                        text-indent: 1.5em;
-                        margin: 0.5em 0;
-                    }
-                    img {
-                        max-width: 100%;
-                    }
-                </style>
-            </head>
-            <body>
-                <h1>${esc(book.title)}</h1>
-                ${if (book.author.isNotBlank()) {
-                    "<p style=\"text-align:center\">${esc(book.author)}</p>"
-                } else ""}
-                ${book.html}
-            </body>
-            </html>
-        """.trimIndent()
-
-        val opf = """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <package xmlns="http://www.idpf.org/2007/opf"
-                version="3.0"
-                unique-identifier="book-id"
-                xml:lang="ru">
-
-                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-                    <dc:identifier id="book-id">$uid</dc:identifier>
-                    <dc:title>${esc(book.title)}</dc:title>
-                    <dc:language>ru</dc:language>
-                    ${if (book.author.isNotBlank()) {
-                        "<dc:creator>${esc(book.author)}</dc:creator>"
-                    } else ""}
-                    <meta property="dcterms:modified">2026-12-29T00:00:00Z</meta>
-                </metadata>
-
-                <manifest>
-                    <item id="nav" href="nav.xhtml"
-                        media-type="application/xhtml+xml"
-                        properties="nav"/>
-                    <item id="book" href="book.xhtml"
-                        media-type="application/xhtml+xml"/>
-                    $coverPageManifest
-                    $coverManifest
-                </manifest>
-
-                <spine>
-                    $coverSpine
-                    <itemref idref="nav"/>
-                    <itemref idref="book"/>
-                </spine>
-
-            </package>
-        """.trimIndent()
-
-        fun addEntry(path: String, data: ByteArray) {
-            zip.putNextEntry(ZipEntry(path))
-            zip.write(data)
-            zip.closeEntry()
-        }
-
-        addEntry(
-            "META-INF/container.xml",
-            container.toByteArray(Charsets.UTF_8)
-        )
-
-        addEntry(
-            "OEBPS/content.opf",
-            opf.toByteArray(Charsets.UTF_8)
-        )
-
-        addEntry(
-            "OEBPS/nav.xhtml",
-            nav.toByteArray(Charsets.UTF_8)
-        )
-
-        addEntry(
-            "OEBPS/book.xhtml",
-            content.toByteArray(Charsets.UTF_8)
-        )
-
-        if (hasCover) {
-            addEntry(
-                "OEBPS/cover.xhtml",
-                coverPage.toByteArray(Charsets.UTF_8)
-            )
-
-            addEntry(
-                "OEBPS/images/cover.$coverExtension",
-                book.cover!!
-            )
-        }
-
-        zip.finish()
-        zip.close()
-
-        return output.toByteArray()
-    }
-}
+      
