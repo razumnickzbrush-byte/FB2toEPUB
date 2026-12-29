@@ -606,5 +606,239 @@ object Fb2Parser {
 }
 
 object EpubWriter {
+object EpubWriter {
 
-    private fun esc(s: String): St
+    private fun esc(s: String): String =
+        s.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&apos;")
+
+    fun create(book: Book): ByteArray {
+        val output = ByteArrayOutputStream()
+        val zip = ZipOutputStream(output)
+
+        // Обязательный первый файл EPUB
+        val mimetype = "application/epub+zip".toByteArray(Charsets.UTF_8)
+        val crc = java.util.zip.CRC32().apply { update(mimetype) }
+
+        val mimeEntry = ZipEntry("mimetype").apply {
+            method = ZipEntry.STORED
+            size = mimetype.size.toLong()
+            compressedSize = mimetype.size.toLong()
+            crc = this@apply.let { crc.value }
+        }
+
+        zip.putNextEntry(mimeEntry)
+        zip.write(mimetype)
+        zip.closeEntry()
+
+        val uid = "urn:uuid:${UUID.randomUUID()}"
+
+        val hasCover = book.cover != null
+
+        val coverExtension = when {
+            !hasCover -> ""
+            book.cover!!.size >= 8 &&
+                book.cover[0] == 0x89.toByte() -> "png"
+            book.cover.size >= 3 &&
+                book.cover[0] == 0xFF.toByte() -> "jpg"
+            book.cover.size >= 6 &&
+                String(book.cover, 0, 3, Charsets.US_ASCII) == "GIF" -> "gif"
+            book.cover.size >= 12 &&
+                String(book.cover, 8, 4, Charsets.US_ASCII) == "WEBP" -> "webp"
+            else -> "jpg"
+        }
+
+        val coverMime = when (coverExtension) {
+            "png" -> "image/png"
+            "gif" -> "image/gif"
+            "webp" -> "image/webp"
+            else -> "image/jpeg"
+        }
+
+        val navItems = book.toc.mapIndexed { index, item ->
+            val headingId = esc(item.id)
+            val headingTitle = esc(item.title)
+
+            """<li><a href="book.xhtml#$headingId">$headingTitle</a></li>"""
+        }.joinToString("\n")
+
+        val coverManifest = if (hasCover) {
+            """<item id="cover-image" href="images/cover.$coverExtension" media-type="$coverMime" properties="cover-image"/>"""
+        } else ""
+
+        val coverPageManifest = if (hasCover) {
+            """<item id="cover-page" href="cover.xhtml" media-type="application/xhtml+xml"/>"""
+        } else ""
+
+        val coverSpine = if (hasCover) {
+            """<itemref idref="cover-page"/>"""
+        } else ""
+
+        val coverPage = if (hasCover) {
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml">
+            <head>
+                <title>Обложка</title>
+                <meta charset="UTF-8"/>
+                <style>
+                    body { margin: 0; text-align: center; }
+                    img { max-width: 100%; max-height: 95vh; }
+                </style>
+            </head>
+            <body>
+                <img src="images/cover.$coverExtension" alt="Обложка книги"/>
+            </body>
+            </html>
+            """.trimIndent()
+        } else ""
+
+        val container = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <container version="1.0"
+                xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                <rootfiles>
+                    <rootfile full-path="OEBPS/content.opf"
+                        media-type="application/oebps-package+xml"/>
+                </rootfiles>
+            </container>
+        """.trimIndent()
+
+        val nav = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml"
+                xmlns:epub="http://www.idpf.org/2007/ops">
+            <head>
+                <title>Содержание</title>
+                <meta charset="UTF-8"/>
+            </head>
+            <body>
+                <nav epub:type="toc" id="toc">
+                    <h1>Содержание</h1>
+                    <ol>
+                        $navItems
+                    </ol>
+                </nav>
+            </body>
+            </html>
+        """.trimIndent()
+
+        val content = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml">
+            <head>
+                <title>${esc(book.title)}</title>
+                <meta charset="UTF-8"/>
+                <style>
+                    body {
+                        font-family: serif;
+                        line-height: 1.5;
+                        margin: 5%;
+                        text-align: justify;
+                    }
+                    h1, h2, h3 {
+                        text-align: center;
+                        margin-top: 1.5em;
+                    }
+                    p {
+                        text-indent: 1.5em;
+                        margin: 0.5em 0;
+                    }
+                    img {
+                        max-width: 100%;
+                    }
+                </style>
+            </head>
+            <body>
+                <h1>${esc(book.title)}</h1>
+                ${if (book.author.isNotBlank()) {
+                    "<p style=\"text-align:center\">${esc(book.author)}</p>"
+                } else ""}
+                ${book.html}
+            </body>
+            </html>
+        """.trimIndent()
+
+        val opf = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <package xmlns="http://www.idpf.org/2007/opf"
+                version="3.0"
+                unique-identifier="book-id"
+                xml:lang="ru">
+
+                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:identifier id="book-id">$uid</dc:identifier>
+                    <dc:title>${esc(book.title)}</dc:title>
+                    <dc:language>ru</dc:language>
+                    ${if (book.author.isNotBlank()) {
+                        "<dc:creator>${esc(book.author)}</dc:creator>"
+                    } else ""}
+                    <meta property="dcterms:modified">2026-12-29T00:00:00Z</meta>
+                </metadata>
+
+                <manifest>
+                    <item id="nav" href="nav.xhtml"
+                        media-type="application/xhtml+xml"
+                        properties="nav"/>
+                    <item id="book" href="book.xhtml"
+                        media-type="application/xhtml+xml"/>
+                    $coverPageManifest
+                    $coverManifest
+                </manifest>
+
+                <spine>
+                    $coverSpine
+                    <itemref idref="nav"/>
+                    <itemref idref="book"/>
+                </spine>
+
+            </package>
+        """.trimIndent()
+
+        fun addEntry(path: String, data: ByteArray) {
+            zip.putNextEntry(ZipEntry(path))
+            zip.write(data)
+            zip.closeEntry()
+        }
+
+        addEntry(
+            "META-INF/container.xml",
+            container.toByteArray(Charsets.UTF_8)
+        )
+
+        addEntry(
+            "OEBPS/content.opf",
+            opf.toByteArray(Charsets.UTF_8)
+        )
+
+        addEntry(
+            "OEBPS/nav.xhtml",
+            nav.toByteArray(Charsets.UTF_8)
+        )
+
+        addEntry(
+            "OEBPS/book.xhtml",
+            content.toByteArray(Charsets.UTF_8)
+        )
+
+        if (hasCover) {
+            addEntry(
+                "OEBPS/cover.xhtml",
+                coverPage.toByteArray(Charsets.UTF_8)
+            )
+
+            addEntry(
+                "OEBPS/images/cover.$coverExtension",
+                book.cover!!
+            )
+        }
+
+        zip.finish()
+        zip.close()
+
+        return output.toByteArray()
+    }
+}
