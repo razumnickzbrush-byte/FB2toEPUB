@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Фон: пергамент со скруглёнными углами -->
+    <path
+        android:pathData="M18,4 L90,4 A14,14 0 0 1 104,18 L104,90 A14,14 0 0 1 90,104 L18,104 A14,14 0 0 1 4,90 L4,18 A14,14 0 0 1 18,4 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="0"
+                android:startY="0"
+                android:endX="108"
+                android:endY="108"
+                android:startColor="#EFD9AC"
+                android:centerColor="#D8B87C"
+                android:endColor="#B8905A" />
+        </aapt:attr>
+    </path>
+
+    <!-- Внутренняя опалённая рамка -->
+    <path
+        android:pathData="M20,10 L88,10 A10,10 0 0 1 98,20 L98,88 A10,10 0 0 1 88,98 L20,98 A10,10 0 0 1 10,88 L10,20 A10,10 0 0 1 20,10 Z"
+        android:strokeColor="#3A1F10"
+        android:strokeWidth="2.5"
+        android:fillColor="#00000000" />
+
+    <!-- Раскрытая книга: левая страница -->
+    <path
+        android:pathData="M22,78 C34,70 44,70 54,74 L54,30 C44,26 34,26 22,34 Z"
+        android:fillColor="#F7E6C0"
+        android:strokeColor="#4E2B17"
+        android:strokeWidth="2.2" />
+
+    <!-- Раскрытая книга: правая страница -->
+    <path
+        android:pathData="M86,78 C74,70 64,70 54,74 L54,30 C64,26 74,26 86,34 Z"
+        android:fillColor="#F2DDB0"
+        android:strokeColor="#4E2B17"
+        android:strokeWidth="2.2" />
+
+    <!-- Корешок -->
+    <path
+        android:pathData="M54,30 L54,74"
+        android:strokeColor="#4E2B17"
+        android:strokeWidth="2.2" />
+
+    <!-- Строки текста на левой странице -->
+    <path
+        android:pathData="M28,42 C36,38 44,38 50,41"
+        android:strokeColor="#6B4A2A"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M28,50 C36,46 44,46 50,49"
+        android:strokeColor="#6B4A2A"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M28,58 C36,54 44,54 50,57"
+        android:strokeColor="#6B4A2A"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round" />
+
+    <!-- Строки текста на правой странице -->
+    <path
+        android:pathData="M80,42 C72,38 64,38 58,41"
+        android:strokeColor="#6B4A2A"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M80,50 C72,46 64,46 58,49"
+        android:strokeColor="#6B4A2A"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M80,58 C72,54 64,54 58,57"
+        android:strokeColor="#6B4A2A"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round" />
+
+    <!-- Перо -->
+    <path
+        android:pathData="M74,20 C80,18 86,22 88,28 C84,34 78,38 72,38 C70,32 70,26 74,20 Z"
+        android:fillColor="#B17F37"
+        android:strokeColor="#3A1F10"
+        android:strokeWidth="1.8" />
+    <path
+        android:pathData="M74,20 L68,32"
+        android:strokeColor="#3A1F10"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round" />
+
+    <!-- Чернильная капля -->
+    <path
+        android:pathData="M66,82 C69,78 73,78 76,82 C73,86 69,86 66,82 Z"
+        android:fillColor="#2E170B" />
+
+</vector>
