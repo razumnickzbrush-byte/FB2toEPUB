@@ -6,7 +6,6 @@ import android.content.Intent
 import android.net.Uri
 import android.graphics.*
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -38,6 +37,8 @@ class MainActivity : Activity() {
     private lateinit var convertButton: Button
     private lateinit var folderButton: Button
     private lateinit var fileButton: Button
+    private lateinit var bionicButton: Button
+    private var bionicEnabled = false
     private val executor = Executors.newSingleThreadExecutor()
     private val pickCode = 100
     private val folderCode = 101
@@ -56,7 +57,6 @@ class MainActivity : Activity() {
     private fun buildInterface() {
         val root = FrameLayout(this)
 
-        // Фон — пергамент с опалёнными краями
         root.addView(
             ParchmentView(this),
             FrameLayout.LayoutParams(
@@ -76,7 +76,6 @@ class MainActivity : Activity() {
             setPadding(26, 42, 26, 42)
         }
 
-        // Декоративный орнамент сверху
         content.addView(makeOrnament())
 
         content.addView(TextView(this).apply {
@@ -122,6 +121,15 @@ class MainActivity : Activity() {
             startActivityForResult(intent, folderCode)
         }
 
+        bionicButton = makeVintageButton("✧  БИОНИЧЕСКИЙ ШРИФТ: ВЫКЛ  ✧")
+        bionicButton.setOnClickListener {
+            bionicEnabled = !bionicEnabled
+            bionicButton.text = if (bionicEnabled)
+                "✦  БИОНИЧЕСКИЙ ШРИФТ: ВКЛ  ✦"
+            else
+                "✧  БИОНИЧЕСКИЙ ШРИФТ: ВЫКЛ  ✧"
+        }
+
         status = TextView(this).apply {
             text = "Выберите книги для превращения в EPUB"
             textSize = 15f
@@ -150,6 +158,7 @@ class MainActivity : Activity() {
 
         content.addView(fileButton)
         content.addView(folderButton)
+        content.addView(bionicButton)
         content.addView(status)
         content.addView(progress)
         content.addView(convertButton)
@@ -308,10 +317,12 @@ class MainActivity : Activity() {
 
         val queue = files.toList()
         val destination = folder ?: return
+        val useBionic = bionicEnabled
 
         convertButton.isEnabled = false
         fileButton.isEnabled = false
         folderButton.isEnabled = false
+        bionicButton.isEnabled = false
         progress.progress = 0
 
         executor.execute {
@@ -330,7 +341,7 @@ class MainActivity : Activity() {
                         ?.use { it.readBytes() }
                         ?: throw Exception("Не удалось прочитать файл")
 
-                    val book = Fb2Parser.parse(sourceBytes)
+                    val book = Fb2Parser.parse(sourceBytes, bionic = useBionic)
                     val epub = EpubWriter.create(book)
                     val filename = safeFilename(book.title) + ".epub"
                     saveToFolder(destination, filename, epub)
@@ -356,6 +367,7 @@ class MainActivity : Activity() {
                 convertButton.isEnabled = files.isNotEmpty() && folder != null
                 fileButton.isEnabled = true
                 folderButton.isEnabled = true
+                bionicButton.isEnabled = true
 
                 Toast.makeText(
                     this,
@@ -451,7 +463,6 @@ class ParchmentView(context: android.content.Context) : View(context) {
             cachedH = height
         }
 
-        // Основной градиент пергамента
         paint.shader = LinearGradient(
             0f, 0f, w, h,
             intArrayOf(
@@ -466,7 +477,6 @@ class ParchmentView(context: android.content.Context) : View(context) {
         canvas.drawPath(path, paint)
         paint.shader = null
 
-        // Внутренние пятна «старости»
         val rnd = Random(1337)
         for (i in 0 until 14) {
             val cx = rnd.nextFloat() * w
@@ -485,7 +495,6 @@ class ParchmentView(context: android.content.Context) : View(context) {
         }
         paint.shader = null
 
-        // Тёмная опалённая кромка
         burnPaint.shader = LinearGradient(
             0f, 0f, w, h,
             intArrayOf(
@@ -501,7 +510,6 @@ class ParchmentView(context: android.content.Context) : View(context) {
         canvas.drawPath(path, burnPaint)
         burnPaint.shader = null
 
-        // Декоративные «дырки» по краям
         holePaint.color = Color.argb(140, 40, 20, 8)
         val edgeRnd = Random(4242)
         for (i in 0 until 9) {
@@ -518,25 +526,21 @@ class ParchmentView(context: android.content.Context) : View(context) {
         val step = 26f
 
         val pts = mutableListOf<PointF>()
-        // Верх
         var x = margin
         while (x < w - margin) {
             pts.add(PointF(x, margin + rnd.nextFloat() * 10f - 5f))
             x += step
         }
-        // Право
         var y = margin
         while (y < h - margin) {
             pts.add(PointF(w - margin + rnd.nextFloat() * 10f - 5f, y))
             y += step
         }
-        // Низ
         x = w - margin
         while (x > margin) {
             pts.add(PointF(x, h - margin + rnd.nextFloat() * 10f - 5f))
             x -= step
         }
-        // Лево
         y = h - margin
         while (y > margin) {
             pts.add(PointF(margin + rnd.nextFloat() * 10f - 5f, y))
@@ -590,7 +594,6 @@ class VintageButtonDrawable(private val pressed: Boolean) : Drawable() {
         canvas.drawPath(path, fillPaint)
         fillPaint.shader = null
 
-        // Блик
         glossPaint.shader = LinearGradient(
             0f, 0f, 0f, h * 0.45f,
             intArrayOf(Color.argb(90, 255, 235, 190), Color.argb(0, 255, 235, 190)),
@@ -599,7 +602,6 @@ class VintageButtonDrawable(private val pressed: Boolean) : Drawable() {
         canvas.drawPath(innerPath, glossPaint)
         glossPaint.shader = null
 
-        // Золотая рамка
         strokePaint.color = Color.rgb(190, 140, 60)
         strokePaint.strokeWidth = 2.5f
         canvas.drawPath(path, strokePaint)
@@ -663,6 +665,36 @@ object Fb2Parser {
             .replace("\"", "&quot;")
             .replace("'", "&apos;")
 
+    private fun bionize(text: String): String {
+        if (text.isBlank()) return esc(text)
+        val sb = StringBuilder()
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            if (c.isLetterOrDigit()) {
+                var j = i
+                while (j < text.length && (text[j].isLetterOrDigit() || text[j] == '\'' || text[j] == '-')) {
+                    j++
+                }
+                val word = text.substring(i, j)
+                val boldLen = when {
+                    word.length <= 1 -> word.length
+                    word.length <= 3 -> 1
+                    word.length <= 6 -> 2
+                    word.length <= 10 -> 3
+                    else -> (word.length * 0.4).toInt().coerceAtLeast(3)
+                }
+                sb.append("<b>").append(esc(word.substring(0, boldLen))).append("</b>")
+                sb.append(esc(word.substring(boldLen)))
+                i = j
+            } else {
+                sb.append(esc(c.toString()))
+                i++
+            }
+        }
+        return sb.toString()
+    }
+
     private fun imageHref(parser: XmlPullParser): String {
         return (parser.getAttributeValue(
             "http://www.w3.org/1999/xlink", "href"
@@ -675,7 +707,7 @@ object Fb2Parser {
         ) ?: parser.getAttributeValue(null, "href") ?: ""
     }
 
-    fun parse(bytes: ByteArray): Book {
+    fun parse(bytes: ByteArray, bionic: Boolean = false): Book {
         val parser = Xml.newPullParser()
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
         parser.setInput(ByteArrayInputStream(bytes), null)
@@ -711,7 +743,6 @@ object Fb2Parser {
         var subtitleCounter = 0
         var paragraphDepth = 0
 
-        // Для сносок: id исходной ссылки -> номер сноски
         val noteRefMap = LinkedHashMap<String, Int>()
         var noteCounter = 0
 
@@ -817,7 +848,9 @@ object Fb2Parser {
                         inBinary -> binaryText.append(value)
                         inSubtitle -> subtitleBuf?.append(esc(value))
                         inSectionTitle -> heading?.append(esc(value))
-                        paragraph != null -> paragraph.append(esc(value))
+                        paragraph != null -> paragraph.append(
+                            if (bionic) bionize(value) else esc(value)
+                        )
                         inBookTitle -> title += value
                         inAuthor && authorParts.isNotEmpty() -> {
                             authorParts[authorParts.lastIndex] =
@@ -895,7 +928,6 @@ object Fb2Parser {
             parser.next()
         }
 
-        // Преобразуем тела сносок: <section> -> <li id="note-N"> + обратная ссылка
         var notesHtml = ""
         if (notesBody.isNotEmpty()) {
             var counter = 0
@@ -1082,6 +1114,7 @@ object EpubWriter {
             p { text-align: justify; text-indent: 1.5em; margin: 0.4em 0; }
             img { max-width: 100%; height: auto; }
             section { margin-bottom: 1.5em; }
+            b { font-weight: 700; }
             a[epub|type~="noteref"] { text-decoration: none; vertical-align: super; font-size: 0.75em; }
             div.note { margin: 0.5em 0; padding-left: 1em; border-left: 2px solid #999; font-size: 0.9em; }
             a.backref { text-decoration: none; margin-left: 0.4em; font-size: 0.9em; }
