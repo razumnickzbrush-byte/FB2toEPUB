@@ -478,7 +478,6 @@ object Fb2Parser {
     fun parse(bytes: ByteArray): Book {
         val parser = Xml.newPullParser()
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
-        // Потоковый ввод позволяет XML-парсеру учесть encoding из FB2-заголовка.
         parser.setInput(ByteArrayInputStream(bytes), null)
 
         var title = ""
@@ -494,14 +493,16 @@ object Fb2Parser {
         val toc = mutableListOf<TocEntry>()
         val binaries = linkedMapOf<String, ByteArray>()
         val sectionStack = ArrayDeque<String>()
+        val sectionLevels = ArrayDeque<Int>()
 
         var paragraph: StringBuilder? = null
         var heading: StringBuilder? = null
+        var inSectionTitle = false
+        var inTitleParagraph = false
         var binaryId = ""
         var inBinary = false
         val binaryText = StringBuilder()
         var sectionCounter = 0
-        var headingCounter = 0
         var paragraphDepth = 0
 
         while (parser.eventType != XmlPullParser.END_DOCUMENT) {
@@ -521,7 +522,7 @@ object Fb2Parser {
                         "image" -> {
                             val ref = imageHref(parser)
                             if (inCoverPage && ref.isNotBlank()) coverRef = ref
-                            if (inBody && ref.isNotBlank()) {
+                            if (inBody && ref.isNotBlank() && !inSectionTitle) {
                                 val safeId = ref.replace(Regex("[^A-Za-z0-9_.-]"), "_")
                                 paragraph?.append(
                                     "<img src=\"images/${esc(safeId)}\" alt=\"Иллюстрация\"/>"
@@ -532,16 +533,24 @@ object Fb2Parser {
                             sectionCounter++
                             val sectionId = "section$sectionCounter"
                             sectionStack.addLast(sectionId)
-                            body.append("<section>")
+                            val level = sectionStack.size
+                            sectionLevels.addLast(level)
+                            body.append("<section id=\"$sectionId\">")
                         }
                         "title" -> if (inBody) {
+                            inSectionTitle = true
                             heading = StringBuilder()
                         }
                         "p" -> if (inBody) {
-                            paragraph = StringBuilder()
-                            paragraphDepth++
+                            if (inSectionTitle) {
+                                inTitleParagraph = true
+                                heading?.append(" ")
+                            } else {
+                                paragraph = StringBuilder()
+                                paragraphDepth++
+                            }
                         }
-                        "empty-line" -> if (inBody) body.append("<p></p>")
+                        "empty-line" -> if (inBody && !inSectionTitle) body.append("<p></p>")
                         "strong" -> paragraph?.append("<strong>")
                         "emphasis" -> paragraph?.append("<em>")
                         "strikethrough" -> paragraph?.append("<s>")
@@ -569,8 +578,8 @@ object Fb2Parser {
                     val value = parser.text ?: ""
                     when {
                         inBinary -> binaryText.append(value)
+                        inSectionTitle -> heading?.append(esc(value))
                         paragraph != null -> paragraph.append(esc(value))
-                        heading != null -> heading.append(esc(value))
                         inBookTitle -> title += value
                         inAuthor && authorParts.isNotEmpty() -> {
                             authorParts[authorParts.lastIndex] =
@@ -583,73 +592,46 @@ object Fb2Parser {
                     when (parser.name) {
                         "title-info" -> inTitleInfo = false
                         "book-title" -> inBookTitle = false
-                        "author" -> inAuthor = false
+                        "author" -> if (inAuthor) inAuthor = false
                         "body" -> inBody = false
                         "coverpage" -> inCoverPage = false
-
-                        "section" -> if (inBody && sectionStack.isNotEmpty()) {
-                            body.append("</section>")
-                            sectionStack.removeLast()
-                        }
-
-                        "title" -> if (heading != null) {
-                            val headingText = heading.toString()
-                                .replace(Regex("<[^>]*>"), "")
-                                .trim()
-                            headingCounter++
-                            val id = "heading$headingCounter"
-                            if (headingText.isNotBlank()) {
-                                toc.add(
-                                    TocEntry(
-                                        id,
-                                        headingText,
-                                        sectionStack.size
-                                    )
-                                )
+                        "title" -> if (inBody && inSectionTitle) {
+                            val text = heading?.toString()?.trim().orEmpty()
+                            val sectionId = sectionStack.lastOrNull()
+                            val level = sectionLevels.lastOrNull() ?: 1
+                            if (text.isNotEmpty() && sectionId != null) {
+                                toc.add(TocEntry(sectionId, text, level))
                             }
-                            body.append("<h2 id=\"")
-                                .append(id)
-                                .append("\">")
-                                .append(heading)
-                                .append("</h2>")
+                            inSectionTitle = false
+                            inTitleParagraph = false
                             heading = null
                         }
-
-                        "p" -> if (paragraph != null) {
-                            if (heading != null) {
-                                heading.append(paragraph)
-                            } else {
+                        "p" -> if (inBody) {
+                            if (inTitleParagraph) {
+                                inTitleParagraph = false
+                            } else if (paragraph != null) {
                                 body.append("<p>")
-                                    .append(paragraph)
-                                    .append("</p>")
+                                body.append(paragraph.toString())
+                                body.append("</p>")
+                                paragraph = null
+                                if (paragraphDepth > 0) paragraphDepth--
                             }
-                            paragraph = null
-                            if (paragraphDepth > 0) paragraphDepth--
                         }
-
-                        "strong" -> paragraph?.append("</strong>")
-                        "emphasis" -> paragraph?.append("</em>")
-                        "strikethrough" -> paragraph?.append("</s>")
-                        "sub" -> paragraph?.append("</sub>")
-                        "sup" -> paragraph?.append("</sup>")
-                        "code" -> paragraph?.append("</code>")
-                        "a" -> paragraph?.append("</a>")
-
-                        "binary" -> {
-                            if (binaryId.isNotBlank()) {
-                                try {
-                                    val decoded = Base64.decode(
-                                        binaryText.toString(),
-                                        Base64.DEFAULT
-                                    )
-                                    if (decoded.isNotEmpty()) {
-                                        binaries[binaryId] = decoded
-                                    }
-                                } catch (_: Exception) {
-                                }
-                            }
-                            binaryId = ""
+                        "section" -> if (inBody) {
+                            body.append("</section>")
+                            sectionStack.removeLastOrNull()
+                            sectionLevels.removeLastOrNull()
+                        }
+                        "binary" -> if (inBinary) {
                             inBinary = false
+                            val clean = binaryText.toString().replace(Regex("\\s"), "")
+                            try {
+                                val decoded = Base64.decode(clean, Base64.DEFAULT)
+                                if (binaryId.isNotBlank()) {
+                                    binaries[binaryId] = decoded
+                                }
+                            } catch (_: Exception) {
+                            }
                             binaryText.setLength(0)
                         }
                     }
@@ -658,73 +640,57 @@ object Fb2Parser {
             parser.next()
         }
 
-        val imageList = binaries.map { (id, bytes) ->
-            val detected = detectImage(bytes)
-            BookImage(
-                id = id.replace(Regex("[^A-Za-z0-9_.-]"), "_"),
-                bytes = bytes,
-                extension = detected.first,
-                mimeType = detected.second
-            )
-        }
-
-        val imageByOriginalId = binaries.keys.zip(imageList).toMap()
-        val rewrittenHtml = body.toString().let { html ->
-            var result = html
-            for ((originalId, image) in imageByOriginalId) {
-                val safeId = originalId.replace(Regex("[^A-Za-z0-9_.-]"), "_")
-                result = result.replace(
-                    "images/${esc(safeId)}\"",
-                    "images/${esc(image.id)}.${image.extension}\""
-                )
+        val images = mutableListOf<BookImage>()
+        for ((id, data) in binaries) {
+            val lower = id.lowercase()
+            val ext = when {
+                lower.contains("png") -> "png"
+                lower.contains("gif") -> "gif"
+                else -> "jpg"
             }
-            result
+            val mime = when (ext) {
+                "png" -> "image/png"
+                "gif" -> "image/gif"
+                else -> "image/jpeg"
+            }
+            val safeId = id.replace(Regex("[^A-Za-z0-9_.-]"), "_")
+            images.add(BookImage(safeId, data, ext, mime))
         }
 
-        val cover = if (coverRef.isNotBlank()) {
-            imageByOriginalId[coverRef]
-        } else {
-            null
+        var cover: BookImage? = null
+        if (coverRef.isNotBlank()) {
+            val safeRef = coverRef.replace(Regex("[^A-Za-z0-9_.-]"), "_")
+            cover = images.firstOrNull { it.id == safeRef }
         }
 
-        val author = authorParts.map { it.trim() }
+        val author = authorParts
             .filter { it.isNotBlank() }
             .joinToString(" ")
+            .trim()
+
+        val html = body.toString()
+            .ifBlank { "<section><p>Текст книги отсутствует.</p></section>" }
 
         return Book(
             title = title.trim().ifBlank { "Без названия" },
-            author = author,
-            html = rewrittenHtml,
-            toc = toc.distinctBy { it.id },
+            author = author.ifBlank { "Неизвестный автор" },
+            html = html,
+            toc = toc,
             cover = cover,
-            images = imageList
+            images = images
         )
-    }
-
-    private fun detectImage(bytes: ByteArray): Pair<String, String> {
-        if (bytes.size >= 8 &&
-            bytes[0] == 0x89.toByte() &&
-            bytes[1] == 0x50.toByte()
-        ) return "png" to "image/png"
-
-        if (bytes.size >= 3 &&
-            bytes[0] == 0xFF.toByte() &&
-            bytes[1] == 0xD8.toByte()
-        ) return "jpg" to "image/jpeg"
-
-        if (bytes.size >= 6 &&
-            String(bytes, 0, 3, Charsets.US_ASCII) == "GIF"
-        ) return "gif" to "image/gif"
-
-        if (bytes.size >= 12 &&
-            String(bytes, 8, 4, Charsets.US_ASCII) == "WEBP"
-        ) return "webp" to "image/webp"
-
-        return "jpg" to "image/jpeg"
     }
 }
 
 object EpubWriter {
+
+    private const val CONTAINER_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>
+"""
 
     private fun esc(value: String): String =
         value.replace("&", "&amp;")
@@ -734,221 +700,198 @@ object EpubWriter {
             .replace("'", "&apos;")
 
     fun create(book: Book): ByteArray {
-        val output = ByteArrayOutputStream()
-        val zip = ZipOutputStream(output)
+        val uuid = "urn:uuid:" + UUID.randomUUID().toString()
+        val now = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+            .apply { timeZone = TimeZone.getTimeZone("UTC") }
+            .format(Date())
 
-        try {
-            val mimetype = "application/epub+zip".toByteArray(Charsets.UTF_8)
-            val crc = CRC32().apply { update(mimetype) }
-            val mimeEntry = ZipEntry("mimetype").apply {
-                method = ZipEntry.STORED
-                size = mimetype.size.toLong()
-                compressedSize = mimetype.size.toLong()
-                this.crc = crc.value
+        val htmlContent = buildString {
+            append("""<?xml version="1.0" encoding="UTF-8"?>""")
+            append("""<!DOCTYPE html>""")
+            append("""<html xmlns="http://www.w3.org/1999/xhtml">""")
+            append("""<head><meta charset="UTF-8"/>""")
+            append("""<title>${esc(book.title)}</title>""")
+            append("""<link rel="stylesheet" type="text/css" href="style.css"/>""")
+            append("""</head><body>""")
+            append(book.html)
+            append("</body></html>")
+        }
+
+        val manifestItems = StringBuilder()
+        manifestItems.append("""<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>""")
+        manifestItems.append("""<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>""")
+        manifestItems.append("""<item id="style" href="style.css" media-type="text/css"/>""")
+        manifestItems.append("""<item id="text" href="text.xhtml" media-type="application/xhtml+xml"/>""")
+
+        val imageItems = mutableListOf<ZipEntryData>()
+        for (img in book.images) {
+            val itemId = "img_" + img.id.replace(Regex("[^A-Za-z0-9_]"), "_")
+            manifestItems.append(
+                """<item id="$itemId" href="images/${esc(img.id)}" media-type="${img.mimeType}"/>"""
+            )
+            imageItems.add(ZipEntryData("OEBPS/images/${img.id}", img.bytes))
+        }
+
+        val coverMeta = if (book.cover != null) {
+            """<meta name="cover" content="img_${book.cover.id.replace(Regex("[^A-Za-z0-9_]"), "_")}"/>"""
+        } else ""
+
+        val opf = buildString {
+            append("""<?xml version="1.0" encoding="UTF-8"?>""")
+            append("""<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">""")
+            append("""<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">""")
+            append("""<dc:identifier id="bookid">$uuid</dc:identifier>""")
+            append("""<dc:title>${esc(book.title)}</dc:title>""")
+            append("""<dc:creator>${esc(book.author)}</dc:creator>""")
+            append("""<dc:language>ru</dc:language>""")
+            append("""<dc:date>$now</dc:date>""")
+            append(coverMeta)
+            append("""</metadata>""")
+            append("""<manifest>""")
+            append(manifestItems)
+            append("""</manifest>""")
+            append("""<spine toc="ncx">""")
+            append("""<itemref idref="text"/>""")
+            append("""</spine>""")
+            append("""</package>""")
+        }
+
+        val nav = buildString {
+            append("""<?xml version="1.0" encoding="UTF-8"?>""")
+            append("""<!DOCTYPE html>""")
+            append("""<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">""")
+            append("""<head><meta charset="UTF-8"/><title>Оглавление</title>""")
+            append("""<link rel="stylesheet" type="text/css" href="style.css"/></head><body>""")
+            append("""<nav epub:type="toc" id="toc"><h1>Оглавление</h1><ol>""")
+            if (book.toc.isEmpty()) {
+                append("""<li><a href="text.xhtml">Начало</a></li>""")
+            } else {
+                append(buildNavList(book.toc, 0, 1))
             }
-            zip.putNextEntry(mimeEntry)
-            zip.write(mimetype)
-            zip.closeEntry()
+            append("""</ol></nav></body></html>""")
+        }
 
-            val uid = "urn:uuid:${UUID.randomUUID()}"
-            val cover = book.cover
-            val coverManifest = if (cover != null) {
-                """<item id="cover-image" href="images/${esc(cover.id)}.${cover.extension}" media-type="${cover.mimeType}" properties="cover-image"/>"""
-            } else ""
-
-            val coverPageManifest = if (cover != null) {
-                """<item id="cover-page" href="cover.xhtml" media-type="application/xhtml+xml"/>"""
-            } else ""
-
-            val coverSpine = if (cover != null) {
-                """<itemref idref="cover-page"/>"""
-            } else ""
-
-            val imageManifest = book.images.joinToString("\n") { image ->
-                """<item id="img-${esc(image.id)}" href="images/${esc(image.id)}.${image.extension}" media-type="${image.mimeType}"/>"""
+        val maxDepth = if (book.toc.isEmpty()) 1 else book.toc.maxOf { it.level }
+        val ncx = buildString {
+            append("""<?xml version="1.0" encoding="UTF-8"?>""")
+            append("""<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">""")
+            append("""<head>""")
+            append("""<meta name="dtb:uid" content="$uuid"/>""")
+            append("""<meta name="dtb:depth" content="$maxDepth"/>""")
+            append("""<meta name="dtb:totalPageCount" content="0"/>""")
+            append("""<meta name="dtb:maxPageNumber" content="0"/>""")
+            append("""</head>""")
+            append("""<docTitle><text>${esc(book.title)}</text></docTitle>""")
+            append("""<docAuthor><text>${esc(book.author)}</text></docAuthor>""")
+            append("""<navMap>""")
+            if (book.toc.isEmpty()) {
+                append("""<navPoint id="navPoint-1" playOrder="1"><navLabel><text>Начало</text></navLabel><content src="text.xhtml"/></navPoint>""")
+            } else {
+                append(buildNcxPoints(book.toc))
             }
+            append("""</navMap></ncx>""")
+        }
 
-            val navItems = book.toc.joinToString("\n") { item ->
-                val indent = "  ".repeat((item.level - 1).coerceAtLeast(0))
-                """<li><a href="book.xhtml#${esc(item.id)}">${
-                    esc(item.title)
-                }</a></li>""".let { "$indent$it" }
-            }
+        val style = """
+            body { font-family: serif; line-height: 1.5; margin: 1em; }
+            h1, h2, h3, h4, h5, h6 { font-family: serif; margin-top: 1.2em; margin-bottom: 0.6em; }
+            p { text-align: justify; text-indent: 1.5em; margin: 0.4em 0; }
+            img { max-width: 100%; height: auto; }
+            section { margin-bottom: 1.5em; }
+        """.trimIndent()
 
-            val coverPage = if (cover != null) {
-                """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <html xmlns="http://www.w3.org/1999/xhtml">
-                <head>
-                    <title>Обложка</title>
-                    <meta charset="UTF-8"/>
-                    <style>
-                        html, body { margin: 0; padding: 0; text-align: center; }
-                        img { max-width: 100%; max-height: 98vh; object-fit: contain; }
-                    </style>
-                </head>
-                <body>
-                    <img src="images/${esc(cover.id)}.${cover.extension}" alt="Обложка книги"/>
-                </body>
-                </html>
-                """.trimIndent()
-            } else ""
-
-            val container = """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <container version="1.0"
-                    xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
-                    <rootfiles>
-                        <rootfile full-path="OEBPS/content.opf"
-                            media-type="application/oebps-package+xml"/>
-                    </rootfiles>
-                </container>
-            """.trimIndent()
-
-            val nav = """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <html xmlns="http://www.w3.org/1999/xhtml"
-                    xmlns:epub="http://www.idpf.org/2007/ops">
-                <head>
-                    <title>Содержание</title>
-                    <meta charset="UTF-8"/>
-                </head>
-                <body>
-                    <nav epub:type="toc" id="toc">
-                        <h1>Содержание</h1>
-                        <ol>
-                            $navItems
-                        </ol>
-                    </nav>
-                </body>
-                </html>
-            """.trimIndent()
-
-            val content = """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <html xmlns="http://www.w3.org/1999/xhtml">
-                <head>
-                    <title>${esc(book.title)}</title>
-                    <meta charset="UTF-8"/>
-                    <style>
-                        body {
-                            font-family: serif;
-                            line-height: 1.5;
-                            margin: 5%;
-                            text-align: justify;
-                        }
-                        h1, h2, h3 {
-                            text-align: center;
-                            margin-top: 1.5em;
-                        }
-                        p {
-                            text-indent: 1.5em;
-                            margin: 0.5em 0;
-                        }
-                        img {
-                            max-width: 100%;
-                            max-height: 90vh;
-                            height: auto;
-                        }
-                        section { page-break-before: auto; }
-                    </style>
-                </head>
-                <body>
-                    <h1>${esc(book.title)}</h1>
-                    ${
-                        if (book.author.isNotBlank()) {
-                            "<p style=\"text-align:center\">${esc(book.author)}</p>"
-                        } else ""
-                    }
-                    ${book.html}
-                </body>
-                </html>
-            """.trimIndent()
-
-            val dateFormat = SimpleDateFormat(
-                "yyyy-MM-dd'T'HH:mm:ss'Z'",
-                Locale.US
-            ).apply {
-                timeZone = TimeZone.getTimeZone("UTC")
-            }
-            val modified = dateFormat.format(Date())
-
-            val opf = """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <package xmlns="http://www.idpf.org/2007/opf"
-                    version="3.0"
-                    unique-identifier="book-id"
-                    xml:lang="ru">
-                    <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-                        <dc:identifier id="book-id">$uid</dc:identifier>
-                        <dc:title>${esc(book.title)}</dc:title>
-                        <dc:language>ru</dc:language>
-                        ${
-                            if (book.author.isNotBlank()) {
-                                "<dc:creator>${esc(book.author)}</dc:creator>"
-                            } else ""
-                        }
-                        <meta property="dcterms:modified">$modified</meta>
-                    </metadata>
-                    <manifest>
-                        <item id="nav" href="nav.xhtml"
-                            media-type="application/xhtml+xml"
-                            properties="nav"/>
-                        <item id="book" href="book.xhtml"
-                            media-type="application/xhtml+xml"/>
-                        $coverPageManifest
-                        $coverManifest
-                        $imageManifest
-                    </manifest>
-                    <spine>
-                        $coverSpine
-                        <itemref idref="book"/>
-                    </spine>
-                </package>
-            """.trimIndent()
-
-            fun addEntry(path: String, data: ByteArray) {
-                zip.putNextEntry(ZipEntry(path))
-                zip.write(data)
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zip ->
+            fun put(name: String, bytes: ByteArray) {
+                val entry = ZipEntry(name)
+                entry.method = ZipEntry.STORED
+                entry.size = bytes.size.toLong()
+                entry.compressedSize = bytes.size.toLong()
+                val crc = CRC32()
+                crc.update(bytes)
+                entry.crc = crc.value
+                zip.putNextEntry(entry)
+                zip.write(bytes)
                 zip.closeEntry()
             }
 
-            addEntry(
-                "META-INF/container.xml",
-                container.toByteArray(Charsets.UTF_8)
-            )
-            addEntry(
-                "OEBPS/content.opf",
-                opf.toByteArray(Charsets.UTF_8)
-            )
-            addEntry(
-                "OEBPS/nav.xhtml",
-                nav.toByteArray(Charsets.UTF_8)
-            )
-            addEntry(
-                "OEBPS/book.xhtml",
-                content.toByteArray(Charsets.UTF_8)
-            )
-
-            if (cover != null) {
-                addEntry(
-                    "OEBPS/cover.xhtml",
-                    coverPage.toByteArray(Charsets.UTF_8)
-                )
+            put("mimetype", "application/epub+zip".toByteArray(Charsets.UTF_8))
+            put("META-INF/container.xml", CONTAINER_XML.toByteArray(Charsets.UTF_8))
+            put("OEBPS/content.opf", opf.toByteArray(Charsets.UTF_8))
+            put("OEBPS/nav.xhtml", nav.toByteArray(Charsets.UTF_8))
+            put("OEBPS/toc.ncx", ncx.toByteArray(Charsets.UTF_8))
+            put("OEBPS/style.css", style.toByteArray(Charsets.UTF_8))
+            put("OEBPS/text.xhtml", htmlContent.toByteArray(Charsets.UTF_8))
+            for (item in imageItems) {
+                put(item.name, item.bytes)
             }
-
-            for (image in book.images) {
-                addEntry(
-                    "OEBPS/images/${image.id}.${image.extension}",
-                    image.bytes
-                )
-            }
-
-            zip.finish()
-        } finally {
-            zip.close()
         }
+        return baos.toByteArray()
+    }
 
-        return output.toByteArray()
+    private data class ZipEntryData(val name: String, val bytes: ByteArray)
+
+    private fun buildNavList(toc: List<TocEntry>, startIndex: Int, level: Int): String {
+        val sb = StringBuilder()
+        var i = startIndex
+        while (i < toc.size) {
+            val entry = toc[i]
+            if (entry.level < level) break
+            if (entry.level > level) {
+                i++
+                continue
+            }
+            sb.append("<li><a href=\"text.xhtml#${esc(entry.id)}\">${esc(entry.title)}</a>")
+            val nextIndex = i + 1
+            if (nextIndex < toc.size && toc[nextIndex].level > level) {
+                sb.append("<ol>")
+                sb.append(buildNavList(toc, nextIndex, level + 1))
+                sb.append("</ol>")
+                i = findNextAtOrAbove(toc, nextIndex, level)
+            } else {
+                i = nextIndex
+            }
+            sb.append("</li>")
+        }
+        return sb.toString()
+    }
+
+    private fun findNextAtOrAbove(toc: List<TocEntry>, startIndex: Int, level: Int): Int {
+        var i = startIndex
+        while (i < toc.size && toc[i].level > level) {
+            i++
+        }
+        return i
+    }
+
+    private fun buildNcxPoints(toc: List<TocEntry>): String {
+        val sb = StringBuilder()
+        var playOrder = 0
+        fun emit(startIndex: Int, level: Int): Int {
+            var i = startIndex
+            while (i < toc.size) {
+                val entry = toc[i]
+                if (entry.level < level) break
+                if (entry.level > level) {
+                    i++
+                    continue
+                }
+                playOrder++
+                val id = "navPoint-$playOrder"
+                sb.append("""<navPoint id="$id" playOrder="$playOrder">""")
+                sb.append("""<navLabel><text>${esc(entry.title)}</text></navLabel>""")
+                sb.append("""<content src="text.xhtml#${esc(entry.id)}"/>""")
+                val nextIndex = i + 1
+                if (nextIndex < toc.size && toc[nextIndex].level > level) {
+                    i = emit(nextIndex, level + 1)
+                } else {
+                    i = nextIndex
+                }
+                sb.append("</navPoint>")
+            }
+            return i
+        }
+        emit(0, 1)
+        return sb.toString()
     }
 }
