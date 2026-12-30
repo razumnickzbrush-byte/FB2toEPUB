@@ -4,14 +4,11 @@ import android.app.Activity
 import android.os.Bundle
 import android.content.Intent
 import android.net.Uri
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.LinearGradient
-import android.graphics.Shader
-import android.graphics.Color
-import android.graphics.Typeface
+import android.graphics.*
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
@@ -30,6 +27,7 @@ import java.util.concurrent.Executors
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlin.random.Random
 
 class MainActivity : Activity() {
 
@@ -47,6 +45,8 @@ class MainActivity : Activity() {
     private val brown = Color.rgb(78, 43, 23)
     private val darkBrown = Color.rgb(48, 25, 14)
     private val gold = Color.rgb(177, 127, 55)
+    private val parchmentLight = Color.rgb(239, 218, 172)
+    private val parchmentDark = Color.rgb(190, 152, 96)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,66 +54,53 @@ class MainActivity : Activity() {
     }
 
     private fun buildInterface() {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(22, 24, 22, 24)
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(
-                    Color.rgb(65, 36, 20),
-                    Color.rgb(111, 68, 34),
-                    Color.rgb(55, 29, 17)
-                )
+        val root = FrameLayout(this)
+
+        // Фон — пергамент с опалёнными краями
+        root.addView(
+            ParchmentView(this),
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
             )
+        )
+
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
         }
 
-        val scroll = ScrollView(this)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(26, 42, 26, 42)
         }
 
-        val paper = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(22, 28, 22, 28)
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(
-                    Color.rgb(239, 218, 172),
-                    Color.rgb(216, 184, 124),
-                    Color.rgb(235, 207, 155)
-                )
-            ).apply {
-                cornerRadius = 12f
-                setStroke(3, gold)
-            }
-        }
+        // Декоративный орнамент сверху
+        content.addView(makeOrnament())
 
-        paper.addView(TextView(this).apply {
-            text = "✦"
-            textSize = 30f
-            gravity = Gravity.CENTER
-            setTextColor(gold)
-        })
-
-        paper.addView(TextView(this).apply {
-            text = "FB2  to  EPUB"
-            textSize = 30f
+        content.addView(TextView(this).apply {
+            text = "FB2  →  EPUB"
+            textSize = 34f
             gravity = Gravity.CENTER
             typeface = Typeface.create("serif", Typeface.BOLD)
             setTextColor(darkBrown)
+            setShadowLayer(1.5f, 0f, 1.5f, Color.argb(90, 0, 0, 0))
+            setPadding(0, 6, 0, 2)
         })
 
-        paper.addView(TextView(this).apply {
+        content.addView(TextView(this).apply {
             text = "СТАРИННАЯ КНИЖНАЯ МАСТЕРСКАЯ"
             textSize = 11f
             gravity = Gravity.CENTER
-            letterSpacing = 0.12f
+            letterSpacing = 0.16f
             setTextColor(brown)
-            setPadding(0, 8, 0, 24)
+            setPadding(0, 0, 0, 6)
         })
 
-        fileButton = makeButton("✧  ВЫБРАТЬ КНИГИ FB2")
+        content.addView(makeDivider())
+
+        fileButton = makeVintageButton("✧  ВЫБРАТЬ КНИГИ FB2  ✧")
         fileButton.setOnClickListener {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
@@ -125,7 +112,7 @@ class MainActivity : Activity() {
             startActivityForResult(intent, pickCode)
         }
 
-        folderButton = makeButton("✧  ВЫБРАТЬ ПАПКУ СОХРАНЕНИЯ")
+        folderButton = makeVintageButton("✧  ВЫБРАТЬ ПАПКУ СОХРАНЕНИЯ  ✧")
         folderButton.setOnClickListener {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -139,9 +126,9 @@ class MainActivity : Activity() {
             text = "Выберите книги для превращения в EPUB"
             textSize = 15f
             gravity = Gravity.CENTER
-            typeface = Typeface.SERIF
+            typeface = Typeface.create("serif", Typeface.ITALIC)
             setTextColor(darkBrown)
-            setPadding(4, 22, 4, 18)
+            setPadding(4, 26, 4, 18)
         }
 
         progress = ProgressBar(
@@ -153,71 +140,109 @@ class MainActivity : Activity() {
             progress = 0
             progressTintList = android.content.res.ColorStateList.valueOf(brown)
             progressBackgroundTintList =
-                android.content.res.ColorStateList.valueOf(Color.rgb(188, 156, 105))
+                android.content.res.ColorStateList.valueOf(Color.rgb(168, 134, 84))
         }
 
-        convertButton = makeButton("✦  НАЧАТЬ КОНВЕРТАЦИЮ  ✦")
+        convertButton = makeVintageButton("✦  НАЧАТЬ КОНВЕРТАЦИЮ  ✦")
         convertButton.isEnabled = false
         convertButton.alpha = 0.55f
         convertButton.setOnClickListener { startConversion() }
 
-        paper.addView(fileButton)
-        paper.addView(folderButton)
-        paper.addView(status)
-        paper.addView(progress)
-        paper.addView(convertButton)
-        paper.addView(TextView(this).apply {
-            text = "\n❧  LIBRARY OF DIGITAL BOOKS  ❧"
+        content.addView(fileButton)
+        content.addView(folderButton)
+        content.addView(status)
+        content.addView(progress)
+        content.addView(convertButton)
+
+        content.addView(makeDivider())
+
+        content.addView(TextView(this).apply {
+            text = "❧  LIBRARY OF DIGITAL BOOKS  ❧"
             textSize = 11f
             gravity = Gravity.CENTER
             setTextColor(brown)
             typeface = Typeface.SERIF
+            setPadding(0, 4, 0, 0)
         })
 
-        content.addView(
-            paper,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
         scroll.addView(content)
         root.addView(
             scroll,
-            LinearLayout.LayoutParams(
+            FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f
+                ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
+
         setContentView(root)
     }
 
-    private fun makeButton(label: String): Button {
-        return Button(this).apply {
+    private fun makeDivider(): View {
+        return View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                2
+            ).apply { setMargins(18, 10, 18, 18) }
+            background = object : Drawable() {
+                private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(140, 78, 43, 23)
+                    strokeWidth = 2f
+                }
+                override fun draw(canvas: Canvas) {
+                    val y = bounds.height() / 2f
+                    canvas.drawLine(0f, y, bounds.width().toFloat(), y, p)
+                }
+                override fun setAlpha(alpha: Int) {}
+                override fun setColorFilter(cf: ColorFilter?) {}
+                @Deprecated("")
+                override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+            }
+        }
+    }
+
+    private fun makeOrnament(): TextView {
+        return TextView(this).apply {
+            text = "❦"
+            textSize = 26f
+            gravity = Gravity.CENTER
+            setTextColor(brown)
+            setPadding(0, 0, 0, 2)
+        }
+    }
+
+    private fun makeVintageButton(label: String): Button {
+        val b = Button(this).apply {
             text = label
             textSize = 13f
             typeface = Typeface.create("serif", Typeface.BOLD)
             setTextColor(Color.rgb(247, 226, 179))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(
-                    Color.rgb(116, 72, 35),
-                    Color.rgb(66, 36, 19)
-                )
-            ).apply {
-                cornerRadius = 9f
-                setStroke(2, gold)
-            }
             isAllCaps = false
-            setPadding(10, 12, 10, 12)
-            val params = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-            params.setMargins(0, 7, 0, 7)
-            layoutParams = params
+            stateListAnimator = null
+            setPadding(14, 14, 14, 14)
+            letterSpacing = 0.05f
+            background = VintageButtonDrawable(false)
+            setShadowLayer(2f, 0f, 2f, Color.argb(120, 0, 0, 0))
         }
+        b.setOnTouchListener { v, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.background = VintageButtonDrawable(true)
+                    v.translationY = 1.5f
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.background = VintageButtonDrawable(false)
+                    v.translationY = 0f
+                }
+            }
+            false
+        }
+        val params = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        params.setMargins(0, 8, 0, 8)
+        b.layoutParams = params
+        return b
     }
 
     @Deprecated("Deprecated in Android API, retained for compatibility")
@@ -241,8 +266,7 @@ class MainActivity : Activity() {
                             uri,
                             Intent.FLAG_GRANT_READ_URI_PERMISSION
                         )
-                    } catch (_: Exception) {
-                    }
+                    } catch (_: Exception) {}
                 }
             } else {
                 data.data?.let { uri ->
@@ -252,8 +276,7 @@ class MainActivity : Activity() {
                             uri,
                             Intent.FLAG_GRANT_READ_URI_PERMISSION
                         )
-                    } catch (_: Exception) {
-                    }
+                    } catch (_: Exception) {}
                 }
             }
             status.text = "Выбрано книг: ${files.size}"
@@ -268,8 +291,7 @@ class MainActivity : Activity() {
                     (Intent.FLAG_GRANT_READ_URI_PERMISSION or
                         Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 contentResolver.takePersistableUriPermission(selectedFolder, flags)
-            } catch (_: Exception) {
-            }
+            } catch (_: Exception) {}
             folderButton.text = "✓  ПАПКА СОХРАНЕНИЯ ВЫБРАНА"
             updateButton()
         }
@@ -315,9 +337,7 @@ class MainActivity : Activity() {
                     success++
                 } catch (e: Exception) {
                     failed++
-                    errors.add(
-                        "${index + 1}. ${e.message ?: "Неизвестная ошибка"}"
-                    )
+                    errors.add("${index + 1}. ${e.message ?: "Неизвестная ошибка"}")
                 }
 
                 runOnUiThread {
@@ -328,13 +348,10 @@ class MainActivity : Activity() {
             runOnUiThread {
                 status.text =
                     "КОНВЕРТАЦИЯ ЗАВЕРШЕНА\n\n" +
-                    "Успешно: $success\n" +
-                    "Ошибок: $failed\n\n" +
-                    if (errors.isEmpty()) {
-                        "Все книги сохранены!"
-                    } else {
-                        errors.take(8).joinToString("\n")
-                    }
+                            "Успешно: $success\n" +
+                            "Ошибок: $failed\n\n" +
+                            if (errors.isEmpty()) "Все книги сохранены!"
+                            else errors.take(8).joinToString("\n")
 
                 convertButton.isEnabled = files.isNotEmpty() && folder != null
                 fileButton.isEnabled = true
@@ -366,9 +383,7 @@ class MainActivity : Activity() {
         contentResolver.query(
             parent,
             arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-            null,
-            null,
-            null
+            null, null, null
         )?.use { cursor ->
             val column = cursor.getColumnIndex(
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME
@@ -388,22 +403,16 @@ class MainActivity : Activity() {
         }
 
         val document = DocumentsContract.createDocument(
-            contentResolver,
-            parent,
-            "application/epub+zip",
-            finalName
+            contentResolver, parent, "application/epub+zip", finalName
         ) ?: throw Exception("Не удалось создать файл $finalName")
 
         try {
             contentResolver.openOutputStream(document, "w")?.use {
-                it.write(bytes)
-                it.flush()
+                it.write(bytes); it.flush()
             } ?: throw Exception("Не удалось записать $finalName")
         } catch (e: Exception) {
-            try {
-                DocumentsContract.deleteDocument(contentResolver, document)
-            } catch (_: Exception) {
-            }
+            try { DocumentsContract.deleteDocument(contentResolver, document) }
+            catch (_: Exception) {}
             throw e
         }
     }
@@ -414,484 +423,180 @@ class MainActivity : Activity() {
     }
 }
 
+/* ---------- Пергамент с опалёнными краями ---------- */
+
 class ParchmentView(context: android.content.Context) : View(context) {
+
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val burnPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val holePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val path = Path()
+    private var cachedW = 0
+    private var cachedH = 0
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0 || h <= 0) return
+
+        if (cachedW != width || cachedH != height) {
+            rebuild(w, h)
+            cachedW = width
+            cachedH = height
+        }
+
+        // Основной градиент пергамента
         paint.shader = LinearGradient(
-            0f,
-            0f,
-            width.toFloat(),
-            height.toFloat(),
+            0f, 0f, w, h,
             intArrayOf(
-                Color.rgb(239, 217, 168),
-                Color.rgb(204, 165, 104),
-                Color.rgb(235, 210, 161)
+                Color.rgb(239, 218, 172),
+                Color.rgb(222, 192, 132),
+                Color.rgb(199, 160, 100),
+                Color.rgb(230, 204, 152)
             ),
-            null,
+            floatArrayOf(0f, 0.35f, 0.7f, 1f),
             Shader.TileMode.CLAMP
         )
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+        canvas.drawPath(path, paint)
         paint.shader = null
-    }
-}
 
-data class TocEntry(
-    val id: String,
-    val title: String,
-    val level: Int
-)
-
-data class BookImage(
-    val id: String,
-    val bytes: ByteArray,
-    val extension: String,
-    val mimeType: String
-)
-
-data class Book(
-    val title: String,
-    val author: String,
-    val html: String,
-    val toc: List<TocEntry>,
-    val cover: BookImage?,
-    val images: List<BookImage>
-)
-
-object Fb2Parser {
-
-    private fun esc(value: String): String =
-        value.replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace("\"", "&quot;")
-            .replace("'", "&apos;")
-
-    private fun imageHref(parser: XmlPullParser): String {
-        return (parser.getAttributeValue(
-            "http://www.w3.org/1999/xlink",
-            "href"
-        ) ?: parser.getAttributeValue(null, "href") ?: "").removePrefix("#")
-    }
-
-    fun parse(bytes: ByteArray): Book {
-        val parser = Xml.newPullParser()
-        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
-        parser.setInput(ByteArrayInputStream(bytes), null)
-
-        var title = ""
-        val authorParts = mutableListOf<String>()
-        var inTitleInfo = false
-        var inBookTitle = false
-        var inAuthor = false
-        var inBody = false
-        var inCoverPage = false
-        var coverRef = ""
-
-        val body = StringBuilder()
-        val toc = mutableListOf<TocEntry>()
-        val binaries = linkedMapOf<String, ByteArray>()
-        val sectionStack = ArrayDeque<String>()
-        val sectionLevels = ArrayDeque<Int>()
-
-        var paragraph: StringBuilder? = null
-        var heading: StringBuilder? = null
-        var inSectionTitle = false
-        var inTitleParagraph = false
-        var binaryId = ""
-        var inBinary = false
-        val binaryText = StringBuilder()
-        var sectionCounter = 0
-        var paragraphDepth = 0
-
-        while (parser.eventType != XmlPullParser.END_DOCUMENT) {
-            when (parser.eventType) {
-                XmlPullParser.START_TAG -> {
-                    when (parser.name) {
-                        "title-info" -> inTitleInfo = true
-                        "book-title" -> if (inTitleInfo) inBookTitle = true
-                        "author" -> if (inTitleInfo) {
-                            inAuthor = true
-                            authorParts.clear()
-                        }
-                        "first-name", "middle-name", "last-name", "nickname" ->
-                            if (inAuthor) authorParts.add("")
-                        "body" -> inBody = true
-                        "coverpage" -> if (inTitleInfo) inCoverPage = true
-                        "image" -> {
-                            val ref = imageHref(parser)
-                            if (inCoverPage && ref.isNotBlank()) coverRef = ref
-                            if (inBody && ref.isNotBlank() && !inSectionTitle) {
-                                val safeId = ref.replace(Regex("[^A-Za-z0-9_.-]"), "_")
-                                paragraph?.append(
-                                    "<img src=\"images/${esc(safeId)}\" alt=\"Иллюстрация\"/>"
-                                )
-                            }
-                        }
-                        "section" -> if (inBody) {
-                            sectionCounter++
-                            val sectionId = "section$sectionCounter"
-                            sectionStack.addLast(sectionId)
-                            val level = sectionStack.size
-                            sectionLevels.addLast(level)
-                            body.append("<section id=\"$sectionId\">")
-                        }
-                        "title" -> if (inBody) {
-                            inSectionTitle = true
-                            heading = StringBuilder()
-                        }
-                        "p" -> if (inBody) {
-                            if (inSectionTitle) {
-                                inTitleParagraph = true
-                                heading?.append(" ")
-                            } else {
-                                paragraph = StringBuilder()
-                                paragraphDepth++
-                            }
-                        }
-                        "empty-line" -> if (inBody && !inSectionTitle) body.append("<p></p>")
-                        "strong" -> paragraph?.append("<strong>")
-                        "emphasis" -> paragraph?.append("<em>")
-                        "strikethrough" -> paragraph?.append("<s>")
-                        "sub" -> paragraph?.append("<sub>")
-                        "sup" -> paragraph?.append("<sup>")
-                        "code" -> paragraph?.append("<code>")
-                        "a" -> {
-                            val href = parser.getAttributeValue(
-                                "http://www.w3.org/1999/xlink",
-                                "href"
-                            ) ?: parser.getAttributeValue(null, "href")
-                            if (href != null && paragraph != null) {
-                                paragraph.append("<a href=\"${esc(href)}\">")
-                            }
-                        }
-                        "binary" -> {
-                            inBinary = true
-                            binaryId = parser.getAttributeValue(null, "id") ?: ""
-                            binaryText.setLength(0)
-                        }
-                    }
-                }
-
-                XmlPullParser.TEXT, XmlPullParser.CDSECT -> {
-                    val value = parser.text ?: ""
-                    when {
-                        inBinary -> binaryText.append(value)
-                        inSectionTitle -> heading?.append(esc(value))
-                        paragraph != null -> paragraph.append(esc(value))
-                        inBookTitle -> title += value
-                        inAuthor && authorParts.isNotEmpty() -> {
-                            authorParts[authorParts.lastIndex] =
-                                authorParts.last() + value
-                        }
-                    }
-                }
-
-                XmlPullParser.END_TAG -> {
-                    when (parser.name) {
-                        "title-info" -> inTitleInfo = false
-                        "book-title" -> inBookTitle = false
-                        "author" -> if (inAuthor) inAuthor = false
-                        "body" -> inBody = false
-                        "coverpage" -> inCoverPage = false
-                        "title" -> if (inBody && inSectionTitle) {
-                            val text = heading?.toString()?.trim().orEmpty()
-                            val sectionId = sectionStack.lastOrNull()
-                            val level = sectionLevels.lastOrNull() ?: 1
-                            if (text.isNotEmpty() && sectionId != null) {
-                                toc.add(TocEntry(sectionId, text, level))
-                            }
-                            inSectionTitle = false
-                            inTitleParagraph = false
-                            heading = null
-                        }
-                        "p" -> if (inBody) {
-                            if (inTitleParagraph) {
-                                inTitleParagraph = false
-                            } else if (paragraph != null) {
-                                body.append("<p>")
-                                body.append(paragraph.toString())
-                                body.append("</p>")
-                                paragraph = null
-                                if (paragraphDepth > 0) paragraphDepth--
-                            }
-                        }
-                        "section" -> if (inBody) {
-                            body.append("</section>")
-                            sectionStack.removeLastOrNull()
-                            sectionLevels.removeLastOrNull()
-                        }
-                        "binary" -> if (inBinary) {
-                            inBinary = false
-                            val clean = binaryText.toString().replace(Regex("\\s"), "")
-                            try {
-                                val decoded = Base64.decode(clean, Base64.DEFAULT)
-                                if (binaryId.isNotBlank()) {
-                                    binaries[binaryId] = decoded
-                                }
-                            } catch (_: Exception) {
-                            }
-                            binaryText.setLength(0)
-                        }
-                    }
-                }
-            }
-            parser.next()
-        }
-
-        val images = mutableListOf<BookImage>()
-        for ((id, data) in binaries) {
-            val lower = id.lowercase()
-            val ext = when {
-                lower.contains("png") -> "png"
-                lower.contains("gif") -> "gif"
-                else -> "jpg"
-            }
-            val mime = when (ext) {
-                "png" -> "image/png"
-                "gif" -> "image/gif"
-                else -> "image/jpeg"
-            }
-            val safeId = id.replace(Regex("[^A-Za-z0-9_.-]"), "_")
-            images.add(BookImage(safeId, data, ext, mime))
-        }
-
-        var cover: BookImage? = null
-        if (coverRef.isNotBlank()) {
-            val safeRef = coverRef.replace(Regex("[^A-Za-z0-9_.-]"), "_")
-            cover = images.firstOrNull { it.id == safeRef }
-        }
-
-        val author = authorParts
-            .filter { it.isNotBlank() }
-            .joinToString(" ")
-            .trim()
-
-        val html = body.toString()
-            .ifBlank { "<section><p>Текст книги отсутствует.</p></section>" }
-
-        return Book(
-            title = title.trim().ifBlank { "Без названия" },
-            author = author.ifBlank { "Неизвестный автор" },
-            html = html,
-            toc = toc,
-            cover = cover,
-            images = images
-        )
-    }
-}
-
-object EpubWriter {
-
-    private const val CONTAINER_XML = """<?xml version="1.0" encoding="UTF-8"?>
-<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
-  <rootfiles>
-    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
-  </rootfiles>
-</container>
-"""
-
-    private fun esc(value: String): String =
-        value.replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace("\"", "&quot;")
-            .replace("'", "&apos;")
-
-    fun create(book: Book): ByteArray {
-        val uuid = "urn:uuid:" + UUID.randomUUID().toString()
-        val now = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
-            .apply { timeZone = TimeZone.getTimeZone("UTC") }
-            .format(Date())
-
-        val htmlContent = buildString {
-            append("""<?xml version="1.0" encoding="UTF-8"?>""")
-            append("""<!DOCTYPE html>""")
-            append("""<html xmlns="http://www.w3.org/1999/xhtml">""")
-            append("""<head><meta charset="UTF-8"/>""")
-            append("""<title>${esc(book.title)}</title>""")
-            append("""<link rel="stylesheet" type="text/css" href="style.css"/>""")
-            append("""</head><body>""")
-            append(book.html)
-            append("</body></html>")
-        }
-
-        val manifestItems = StringBuilder()
-        manifestItems.append("""<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>""")
-        manifestItems.append("""<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>""")
-        manifestItems.append("""<item id="style" href="style.css" media-type="text/css"/>""")
-        manifestItems.append("""<item id="text" href="text.xhtml" media-type="application/xhtml+xml"/>""")
-
-        val imageItems = mutableListOf<ZipEntryData>()
-        for (img in book.images) {
-            val itemId = "img_" + img.id.replace(Regex("[^A-Za-z0-9_]"), "_")
-            manifestItems.append(
-                """<item id="$itemId" href="images/${esc(img.id)}" media-type="${img.mimeType}"/>"""
+        // Внутренние пятна «старости»
+        val rnd = Random(1337)
+        for (i in 0 until 14) {
+            val cx = rnd.nextFloat() * w
+            val cy = rnd.nextFloat() * h
+            val r = 40f + rnd.nextFloat() * 140f
+            val radial = RadialGradient(
+                cx, cy, r,
+                intArrayOf(
+                    Color.argb(30, 120, 78, 40),
+                    Color.argb(0, 120, 78, 40)
+                ),
+                null, Shader.TileMode.CLAMP
             )
-            imageItems.add(ZipEntryData("OEBPS/images/${img.id}", img.bytes))
+            paint.shader = radial
+            canvas.drawCircle(cx, cy, r, paint)
         }
+        paint.shader = null
 
-        val coverMeta = if (book.cover != null) {
-            """<meta name="cover" content="img_${book.cover.id.replace(Regex("[^A-Za-z0-9_]"), "_")}"/>"""
-        } else ""
+        // Тёмная опалённая кромка
+        burnPaint.shader = LinearGradient(
+            0f, 0f, w, h,
+            intArrayOf(
+                Color.argb(180, 30, 15, 5),
+                Color.argb(120, 60, 30, 12),
+                Color.argb(180, 30, 15, 5)
+            ),
+            null, Shader.TileMode.CLAMP
+        )
+        burnPaint.strokeWidth = 28f
+        canvas.drawPath(path, burnPaint)
+        burnPaint.strokeWidth = 12f
+        canvas.drawPath(path, burnPaint)
+        burnPaint.shader = null
 
-        val opf = buildString {
-            append("""<?xml version="1.0" encoding="UTF-8"?>""")
-            append("""<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">""")
-            append("""<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">""")
-            append("""<dc:identifier id="bookid">$uuid</dc:identifier>""")
-            append("""<dc:title>${esc(book.title)}</dc:title>""")
-            append("""<dc:creator>${esc(book.author)}</dc:creator>""")
-            append("""<dc:language>ru</dc:language>""")
-            append("""<dc:date>$now</dc:date>""")
-            append(coverMeta)
-            append("""</metadata>""")
-            append("""<manifest>""")
-            append(manifestItems)
-            append("""</manifest>""")
-            append("""<spine toc="ncx">""")
-            append("""<itemref idref="text"/>""")
-            append("""</spine>""")
-            append("""</package>""")
+        // Декоративные «дырки» по краям
+        holePaint.color = Color.argb(140, 40, 20, 8)
+        val edgeRnd = Random(4242)
+        for (i in 0 until 9) {
+            val cx = edgeRnd.nextFloat() * w
+            val cy = if (edgeRnd.nextBoolean()) 4f else h - 4f
+            canvas.drawCircle(cx, cy, 2f + edgeRnd.nextFloat() * 5f, holePaint)
         }
-
-        val nav = buildString {
-            append("""<?xml version="1.0" encoding="UTF-8"?>""")
-            append("""<!DOCTYPE html>""")
-            append("""<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">""")
-            append("""<head><meta charset="UTF-8"/><title>Оглавление</title>""")
-            append("""<link rel="stylesheet" type="text/css" href="style.css"/></head><body>""")
-            append("""<nav epub:type="toc" id="toc"><h1>Оглавление</h1><ol>""")
-            if (book.toc.isEmpty()) {
-                append("""<li><a href="text.xhtml">Начало</a></li>""")
-            } else {
-                append(buildNavList(book.toc, 0, 1))
-            }
-            append("""</ol></nav></body></html>""")
-        }
-
-        val maxDepth = if (book.toc.isEmpty()) 1 else book.toc.maxOf { it.level }
-        val ncx = buildString {
-            append("""<?xml version="1.0" encoding="UTF-8"?>""")
-            append("""<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">""")
-            append("""<head>""")
-            append("""<meta name="dtb:uid" content="$uuid"/>""")
-            append("""<meta name="dtb:depth" content="$maxDepth"/>""")
-            append("""<meta name="dtb:totalPageCount" content="0"/>""")
-            append("""<meta name="dtb:maxPageNumber" content="0"/>""")
-            append("""</head>""")
-            append("""<docTitle><text>${esc(book.title)}</text></docTitle>""")
-            append("""<docAuthor><text>${esc(book.author)}</text></docAuthor>""")
-            append("""<navMap>""")
-            if (book.toc.isEmpty()) {
-                append("""<navPoint id="navPoint-1" playOrder="1"><navLabel><text>Начало</text></navLabel><content src="text.xhtml"/></navPoint>""")
-            } else {
-                append(buildNcxPoints(book.toc))
-            }
-            append("""</navMap></ncx>""")
-        }
-
-        val style = """
-            body { font-family: serif; line-height: 1.5; margin: 1em; }
-            h1, h2, h3, h4, h5, h6 { font-family: serif; margin-top: 1.2em; margin-bottom: 0.6em; }
-            p { text-align: justify; text-indent: 1.5em; margin: 0.4em 0; }
-            img { max-width: 100%; height: auto; }
-            section { margin-bottom: 1.5em; }
-        """.trimIndent()
-
-        val baos = ByteArrayOutputStream()
-        ZipOutputStream(baos).use { zip ->
-            fun put(name: String, bytes: ByteArray) {
-                val entry = ZipEntry(name)
-                entry.method = ZipEntry.STORED
-                entry.size = bytes.size.toLong()
-                entry.compressedSize = bytes.size.toLong()
-                val crc = CRC32()
-                crc.update(bytes)
-                entry.crc = crc.value
-                zip.putNextEntry(entry)
-                zip.write(bytes)
-                zip.closeEntry()
-            }
-
-            put("mimetype", "application/epub+zip".toByteArray(Charsets.UTF_8))
-            put("META-INF/container.xml", CONTAINER_XML.toByteArray(Charsets.UTF_8))
-            put("OEBPS/content.opf", opf.toByteArray(Charsets.UTF_8))
-            put("OEBPS/nav.xhtml", nav.toByteArray(Charsets.UTF_8))
-            put("OEBPS/toc.ncx", ncx.toByteArray(Charsets.UTF_8))
-            put("OEBPS/style.css", style.toByteArray(Charsets.UTF_8))
-            put("OEBPS/text.xhtml", htmlContent.toByteArray(Charsets.UTF_8))
-            for (item in imageItems) {
-                put(item.name, item.bytes)
-            }
-        }
-        return baos.toByteArray()
     }
 
-    private data class ZipEntryData(val name: String, val bytes: ByteArray)
+    private fun rebuild(w: Float, h: Float) {
+        path.reset()
+        val rnd = Random(2024)
+        val margin = 12f
+        val step = 26f
 
-    private fun buildNavList(toc: List<TocEntry>, startIndex: Int, level: Int): String {
-        val sb = StringBuilder()
-        var i = startIndex
-        while (i < toc.size) {
-            val entry = toc[i]
-            if (entry.level < level) break
-            if (entry.level > level) {
-                i++
-                continue
-            }
-            sb.append("<li><a href=\"text.xhtml#${esc(entry.id)}\">${esc(entry.title)}</a>")
-            val nextIndex = i + 1
-            if (nextIndex < toc.size && toc[nextIndex].level > level) {
-                sb.append("<ol>")
-                sb.append(buildNavList(toc, nextIndex, level + 1))
-                sb.append("</ol>")
-                i = findNextAtOrAbove(toc, nextIndex, level)
-            } else {
-                i = nextIndex
-            }
-            sb.append("</li>")
+        val pts = mutableListOf<PointF>()
+        // Верх
+        var x = margin
+        while (x < w - margin) {
+            pts.add(PointF(x, margin + rnd.nextFloat() * 10f - 5f))
+            x += step
         }
-        return sb.toString()
-    }
+        // Право
+        var y = margin
+        while (y < h - margin) {
+            pts.add(PointF(w - margin + rnd.nextFloat() * 10f - 5f, y))
+            y += step
+        }
+        // Низ
+        x = w - margin
+        while (x > margin) {
+            pts.add(PointF(x, h - margin + rnd.nextFloat() * 10f - 5f))
+            x -= step
+        }
+        // Лево
+        y = h - margin
+        while (y > margin) {
+            pts.add(PointF(margin + rnd.nextFloat() * 10f - 5f, y))
+            y -= step
+        }
 
-    private fun findNextAtOrAbove(toc: List<TocEntry>, startIndex: Int, level: Int): Int {
-        var i = startIndex
-        while (i < toc.size && toc[i].level > level) {
-            i++
+        if (pts.isEmpty()) return
+        path.moveTo(pts[0].x, pts[0].y)
+        for (i in 1 until pts.size) {
+            val p0 = pts[i - 1]
+            val p1 = pts[i]
+            path.quadTo(p0.x, p0.y, (p0.x + p1.x) / 2f, (p0.y + p1.y) / 2f)
         }
-        return i
-    }
-
-    private fun buildNcxPoints(toc: List<TocEntry>): String {
-        val sb = StringBuilder()
-        var playOrder = 0
-        fun emit(startIndex: Int, level: Int): Int {
-            var i = startIndex
-            while (i < toc.size) {
-                val entry = toc[i]
-                if (entry.level < level) break
-                if (entry.level > level) {
-                    i++
-                    continue
-                }
-                playOrder++
-                val id = "navPoint-$playOrder"
-                sb.append("""<navPoint id="$id" playOrder="$playOrder">""")
-                sb.append("""<navLabel><text>${esc(entry.title)}</text></navLabel>""")
-                sb.append("""<content src="text.xhtml#${esc(entry.id)}"/>""")
-                val nextIndex = i + 1
-                if (nextIndex < toc.size && toc[nextIndex].level > level) {
-                    i = emit(nextIndex, level + 1)
-                } else {
-                    i = nextIndex
-                }
-                sb.append("</navPoint>")
-            }
-            return i
-        }
-        emit(0, 1)
-        return sb.toString()
+        path.close()
     }
 }
+
+/* ---------- Винтажная кнопка ---------- */
+
+class VintageButtonDrawable(private val pressed: Boolean) : Drawable() {
+
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
+    private val glossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val path = Path()
+    private val innerPath = Path()
+
+    override fun draw(canvas: Canvas) {
+        val w = bounds.width().toFloat()
+        val h = bounds.height().toFloat()
+        if (w <= 0 || h <= 0) return
+
+        buildPath(path, 0f, 0f, w, h, 14f)
+        buildPath(innerPath, 5f, 5f, w - 5f, h - 5f, 10f)
+
+        val top = if (pressed) Color.rgb(52, 27, 14) else Color.rgb(96, 58, 28)
+        val bottom = if (pressed) Color.rgb(78, 43, 23) else Color.rgb(58, 32, 16)
+
+        fillPaint.shader = LinearGradient(
+            0f, 0f, 0f, h,
+            intArrayOf(top, bottom, top),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawPath(path, fillPaint)
+        fillPaint.shader = null
+
+        // Блик
+        glossPaint.shader = LinearGradient(
+            0f, 0f, 0f, h * 0.45f,
+            intArrayOf(Color.argb(90, 255, 235, 190), Color.argb(0, 255, 235, 190)),
+            null, Shader.TileMode.CLAMP
+        )
+        canvas.drawPath(innerPath, glossPaint)
+        glossPaint.shader = null
+
+        // Золотая
