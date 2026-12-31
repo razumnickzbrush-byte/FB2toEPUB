@@ -105,14 +105,22 @@ class MainActivity : Activity() {
         modeButton = makeVintageButton("✧  РЕЖИМ: FB2 → EPUB  ✧")
         modeButton.setOnClickListener {
             epubMode = !epubMode
-            modeButton.text = if (epubMode)
-                "✦  РЕЖИМ: EPUB → EPUB  ✦"
-            else
-                "✧  РЕЖИМ: FB2 → EPUB  ✧"
-            fileButton.text = if (epubMode)
-                "✧  ВЫБРАТЬ КНИГИ EPUB  ✧"
-            else
-                "✧  ВЫБРАТЬ КНИГИ FB2  ✧"
+            if (epubMode) {
+                modeButton.text = "✦  РЕЖИМ: EPUB → EPUB (БИОНИКА)  ✦"
+                fileButton.text = "✧  ВЫБРАТЬ КНИГИ EPUB  ✧"
+                bionicButton.isEnabled = false
+                bionicButton.alpha = 0.55f
+                bionicButton.text = "✦  БИОНИЧЕСКИЙ ШРИФТ: ВКЛ  ✦"
+            } else {
+                modeButton.text = "✧  РЕЖИМ: FB2 → EPUB  ✧"
+                fileButton.text = "✧  ВЫБРАТЬ КНИГИ FB2  ✧"
+                bionicButton.isEnabled = true
+                bionicButton.alpha = 1f
+                bionicButton.text = if (bionicEnabled)
+                    "✦  БИОНИЧЕСКИЙ ШРИФТ: ВКЛ  ✦"
+                else
+                    "✧  БИОНИЧЕСКИЙ ШРИФТ: ВЫКЛ  ✧"
+            }
         }
 
         fileButton = makeVintageButton("✧  ВЫБРАТЬ КНИГИ FB2  ✧")
@@ -344,8 +352,8 @@ class MainActivity : Activity() {
 
         val queue = files.toList()
         val destination = folder ?: return
-        val useBionic = bionicEnabled
         val useEpubMode = epubMode
+        val useBionic = bionicEnabled
         val useThick = thickEnabled
 
         convertButton.isEnabled = false
@@ -373,17 +381,19 @@ class MainActivity : Activity() {
                         ?: throw Exception("Не удалось прочитать файл")
 
                     if (useEpubMode) {
-                        val outBytes = if (useBionic)
-                            EpubBionic.bionizeEpub(sourceBytes, thick = useThick)
-                        else
-                            sourceBytes
+                        if (sourceBytes.size < 4 ||
+                            sourceBytes[0] != 'P'.code.toByte() ||
+                            sourceBytes[1] != 'K'.code.toByte()
+                        ) {
+                            throw Exception("Файл не является EPUB (ZIP)")
+                        }
+                        val outBytes = EpubBionic.bionizeEpub(sourceBytes, thick = useThick)
                         val baseName = uri.lastPathSegment
                             ?.substringAfterLast('/')
                             ?.substringAfterLast(':')
                             ?.removeSuffix(".epub")
                             ?.ifBlank { "book" } ?: "book"
-                        val filename = safeFilename(baseName) +
-                                if (useBionic) "_bionic.epub" else ".epub"
+                        val filename = safeFilename(baseName) + "_bionic.epub"
                         saveToFolder(destination, filename, outBytes)
                     } else {
                         val book = Fb2Parser.parse(sourceBytes, bionic = useBionic)
@@ -413,9 +423,16 @@ class MainActivity : Activity() {
                 convertButton.isEnabled = files.isNotEmpty() && folder != null
                 fileButton.isEnabled = true
                 folderButton.isEnabled = true
-                bionicButton.isEnabled = true
+                bionicButton.isEnabled = !epubMode
                 modeButton.isEnabled = true
                 thickButton.isEnabled = true
+                if (!epubMode) {
+                    bionicButton.text = if (bionicEnabled)
+                        "✦  БИОНИЧЕСКИЙ ШРИФТ: ВКЛ  ✦"
+                    else
+                        "✧  БИОНИЧЕСКИЙ ШРИФТ: ВЫКЛ  ✧"
+                    bionicButton.alpha = 1f
+                }
 
                 Toast.makeText(
                     this,
@@ -1283,11 +1300,8 @@ object EpubBionic {
                     name.equals("mimetype", ignoreCase = true) -> data
                     name.endsWith(".xhtml", true) || name.endsWith(".html", true) ->
                         bionizeHtml(String(data, Charsets.UTF_8)).toByteArray(Charsets.UTF_8)
-                    name.equals("OEBPS/style.css", ignoreCase = true) ||
-                            name.endsWith("/style.css", ignoreCase = true) -> {
-                        adjustCss(String(data, Charsets.UTF_8), thick)
-                            .toByteArray(Charsets.UTF_8)
-                    }
+                    name.endsWith(".css", true) ->
+                        adjustCss(String(data, Charsets.UTF_8), thick).toByteArray(Charsets.UTF_8)
                     else -> data
                 }
 
@@ -1379,7 +1393,7 @@ object EpubBionic {
                 }
             } else {
                 out.append(c)
-                if (c == '>' ) {
+                if (c == '>') {
                     inTag = false
                     val name = tagName.toString().lowercase()
                     val selfClosing = i > 0 && html[i - 1] == '/'
