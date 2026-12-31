@@ -25,6 +25,7 @@ import java.util.TimeZone
 import java.util.concurrent.Executors
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlin.random.Random
 
@@ -38,7 +39,11 @@ class MainActivity : Activity() {
     private lateinit var folderButton: Button
     private lateinit var fileButton: Button
     private lateinit var bionicButton: Button
+    private lateinit var modeButton: Button
+    private lateinit var thickButton: Button
     private var bionicEnabled = false
+    private var epubMode = false
+    private var thickEnabled = false
     private val executor = Executors.newSingleThreadExecutor()
     private val pickCode = 100
     private val folderCode = 101
@@ -46,8 +51,6 @@ class MainActivity : Activity() {
     private val brown = Color.rgb(78, 43, 23)
     private val darkBrown = Color.rgb(48, 25, 14)
     private val gold = Color.rgb(177, 127, 55)
-    private val parchmentLight = Color.rgb(239, 218, 172)
-    private val parchmentDark = Color.rgb(190, 152, 96)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,6 +102,19 @@ class MainActivity : Activity() {
 
         content.addView(makeDivider())
 
+        modeButton = makeVintageButton("✧  РЕЖИМ: FB2 → EPUB  ✧")
+        modeButton.setOnClickListener {
+            epubMode = !epubMode
+            modeButton.text = if (epubMode)
+                "✦  РЕЖИМ: EPUB → EPUB  ✦"
+            else
+                "✧  РЕЖИМ: FB2 → EPUB  ✧"
+            fileButton.text = if (epubMode)
+                "✧  ВЫБРАТЬ КНИГИ EPUB  ✧"
+            else
+                "✧  ВЫБРАТЬ КНИГИ FB2  ✧"
+        }
+
         fileButton = makeVintageButton("✧  ВЫБРАТЬ КНИГИ FB2  ✧")
         fileButton.setOnClickListener {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -130,6 +146,15 @@ class MainActivity : Activity() {
                 "✧  БИОНИЧЕСКИЙ ШРИФТ: ВЫКЛ  ✧"
         }
 
+        thickButton = makeVintageButton("✧  ЖИРНОСТЬ: КЛАССИЧЕСКАЯ  ✧")
+        thickButton.setOnClickListener {
+            thickEnabled = !thickEnabled
+            thickButton.text = if (thickEnabled)
+                "✦  ЖИРНОСТЬ: УТОЛЩЁННАЯ  ✦"
+            else
+                "✧  ЖИРНОСТЬ: КЛАССИЧЕСКАЯ  ✧"
+        }
+
         status = TextView(this).apply {
             text = "Выберите книги для превращения в EPUB"
             textSize = 15f
@@ -156,9 +181,11 @@ class MainActivity : Activity() {
         convertButton.alpha = 0.55f
         convertButton.setOnClickListener { startConversion() }
 
+        content.addView(modeButton)
         content.addView(fileButton)
         content.addView(folderButton)
         content.addView(bionicButton)
+        content.addView(thickButton)
         content.addView(status)
         content.addView(progress)
         content.addView(convertButton)
@@ -318,11 +345,15 @@ class MainActivity : Activity() {
         val queue = files.toList()
         val destination = folder ?: return
         val useBionic = bionicEnabled
+        val useEpubMode = epubMode
+        val useThick = thickEnabled
 
         convertButton.isEnabled = false
         fileButton.isEnabled = false
         folderButton.isEnabled = false
         bionicButton.isEnabled = false
+        modeButton.isEnabled = false
+        thickButton.isEnabled = false
         progress.progress = 0
 
         executor.execute {
@@ -341,10 +372,25 @@ class MainActivity : Activity() {
                         ?.use { it.readBytes() }
                         ?: throw Exception("Не удалось прочитать файл")
 
-                    val book = Fb2Parser.parse(sourceBytes, bionic = useBionic)
-                    val epub = EpubWriter.create(book)
-                    val filename = safeFilename(book.title) + ".epub"
-                    saveToFolder(destination, filename, epub)
+                    if (useEpubMode) {
+                        val outBytes = if (useBionic)
+                            EpubBionic.bionizeEpub(sourceBytes, thick = useThick)
+                        else
+                            sourceBytes
+                        val baseName = uri.lastPathSegment
+                            ?.substringAfterLast('/')
+                            ?.substringAfterLast(':')
+                            ?.removeSuffix(".epub")
+                            ?.ifBlank { "book" } ?: "book"
+                        val filename = safeFilename(baseName) +
+                                if (useBionic) "_bionic.epub" else ".epub"
+                        saveToFolder(destination, filename, outBytes)
+                    } else {
+                        val book = Fb2Parser.parse(sourceBytes, bionic = useBionic)
+                        val epub = EpubWriter.create(book, thick = useThick)
+                        val filename = safeFilename(book.title) + ".epub"
+                        saveToFolder(destination, filename, epub)
+                    }
                     success++
                 } catch (e: Exception) {
                     failed++
@@ -368,6 +414,8 @@ class MainActivity : Activity() {
                 fileButton.isEnabled = true
                 folderButton.isEnabled = true
                 bionicButton.isEnabled = true
+                modeButton.isEnabled = true
+                thickButton.isEnabled = true
 
                 Toast.makeText(
                     this,
@@ -665,7 +713,7 @@ object Fb2Parser {
             .replace("\"", "&quot;")
             .replace("'", "&apos;")
 
-    private fun bionize(text: String): String {
+    internal fun bionize(text: String): String {
         if (text.isBlank()) return esc(text)
         val sb = StringBuilder()
         var i = 0
@@ -1007,7 +1055,7 @@ object EpubWriter {
             .replace("\"", "&quot;")
             .replace("'", "&apos;")
 
-    fun create(book: Book): ByteArray {
+    fun create(book: Book, thick: Boolean = false): ByteArray {
         val uuid = "urn:uuid:" + UUID.randomUUID().toString()
         val now = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
             .apply { timeZone = TimeZone.getTimeZone("UTC") }
@@ -1107,6 +1155,9 @@ object EpubWriter {
             append("""</navMap></ncx>""")
         }
 
+        val boldWeight = if (thick) "900" else "700"
+        val boldExtra = if (thick) "text-shadow: 0 0 0.3px currentColor;" else ""
+
         val style = """
             body { font-family: serif; line-height: 1.5; margin: 1em; }
             h1 { font-family: serif; margin-top: 1.2em; margin-bottom: 0.6em; }
@@ -1114,7 +1165,7 @@ object EpubWriter {
             p { text-align: justify; text-indent: 1.5em; margin: 0.4em 0; }
             img { max-width: 100%; height: auto; }
             section { margin-bottom: 1.5em; }
-            b { font-weight: 700; }
+            b { font-weight: $boldWeight; $boldExtra }
             a[epub|type~="noteref"] { text-decoration: none; vertical-align: super; font-size: 0.75em; }
             div.note { margin: 0.5em 0; padding-left: 1em; border-left: 2px solid #999; font-size: 0.9em; }
             a.backref { text-decoration: none; margin-left: 0.4em; font-size: 0.9em; }
@@ -1198,6 +1249,188 @@ object EpubWriter {
             return i
         }
         emit(0, 1)
+        return sb.toString()
+    }
+}
+
+/* ---------- EPUB → EPUB с бионическим выделением ---------- */
+
+object EpubBionic {
+
+    private val SKIP_TAGS = setOf(
+        "script", "style", "title", "head", "meta", "link",
+        "b", "strong", "code", "pre", "img", "br", "hr"
+    )
+
+    fun bionizeEpub(bytes: ByteArray, thick: Boolean = false): ByteArray {
+        val entries = mutableListOf<Pair<String, ByteArray>>()
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+            var e = zis.nextEntry
+            while (e != null) {
+                val name = e.name
+                val data = readAll(zis)
+                entries.add(name to data)
+                zis.closeEntry()
+                e = zis.nextEntry
+            }
+        }
+
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zos ->
+            var mimetypeWritten = false
+            for ((name, data) in entries) {
+                val newData = when {
+                    name.equals("mimetype", ignoreCase = true) -> data
+                    name.endsWith(".xhtml", true) || name.endsWith(".html", true) ->
+                        bionizeHtml(String(data, Charsets.UTF_8)).toByteArray(Charsets.UTF_8)
+                    name.equals("OEBPS/style.css", ignoreCase = true) ||
+                            name.endsWith("/style.css", ignoreCase = true) -> {
+                        adjustCss(String(data, Charsets.UTF_8), thick)
+                            .toByteArray(Charsets.UTF_8)
+                    }
+                    else -> data
+                }
+
+                val entry = ZipEntry(name)
+                if (name.equals("mimetype", ignoreCase = true)) {
+                    entry.method = ZipEntry.STORED
+                    entry.size = newData.size.toLong()
+                    entry.compressedSize = newData.size.toLong()
+                    val crc = CRC32()
+                    crc.update(newData)
+                    entry.crc = crc.value
+                    mimetypeWritten = true
+                } else {
+                    entry.method = ZipEntry.DEFLATED
+                }
+                zos.putNextEntry(entry)
+                zos.write(newData)
+                zos.closeEntry()
+            }
+            if (!mimetypeWritten) {
+                val data = "application/epub+zip".toByteArray(Charsets.UTF_8)
+                val entry = ZipEntry("mimetype")
+                entry.method = ZipEntry.STORED
+                entry.size = data.size.toLong()
+                entry.compressedSize = data.size.toLong()
+                val crc = CRC32(); crc.update(data); entry.crc = crc.value
+                zos.putNextEntry(entry)
+                zos.write(data)
+                zos.closeEntry()
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun readAll(zis: ZipInputStream): ByteArray {
+        val bos = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        while (true) {
+            val n = zis.read(buf)
+            if (n <= 0) break
+            bos.write(buf, 0, n)
+        }
+        return bos.toByteArray()
+    }
+
+    private fun adjustCss(css: String, thick: Boolean): String {
+        val boldRule = if (thick)
+            "b { font-weight: 900; text-shadow: 0 0 0.3px currentColor; }"
+        else
+            "b { font-weight: 700; }"
+        val regex = Regex("""b\s*\{[^}]*font-weight\s*:[^}]*}""")
+        if (regex.containsMatchIn(css)) {
+            return css.replace(regex, boldRule)
+        }
+        return css + "\n" + boldRule + "\n"
+    }
+
+    private fun bionizeHtml(html: String): String {
+        val out = StringBuilder(html.length + html.length / 4)
+        var i = 0
+        var skipDepth = 0
+        var inTag = false
+        var tagName = StringBuilder()
+        var isClosing = false
+        val textBuf = StringBuilder()
+
+        fun flushText() {
+            if (textBuf.isEmpty()) return
+            val text = textBuf.toString()
+            textBuf.setLength(0)
+            if (skipDepth == 0) {
+                out.append(bionizePlain(text))
+            } else {
+                out.append(text)
+            }
+        }
+
+        while (i < html.length) {
+            val c = html[i]
+            if (!inTag) {
+                if (c == '<') {
+                    flushText()
+                    inTag = true
+                    tagName.setLength(0)
+                    isClosing = false
+                    out.append(c)
+                } else {
+                    textBuf.append(c)
+                }
+            } else {
+                out.append(c)
+                if (c == '>' ) {
+                    inTag = false
+                    val name = tagName.toString().lowercase()
+                    val selfClosing = i > 0 && html[i - 1] == '/'
+                    if (name in SKIP_TAGS) {
+                        if (isClosing) {
+                            if (skipDepth > 0) skipDepth--
+                        } else if (!selfClosing) {
+                            skipDepth++
+                        }
+                    }
+                } else if (c == '/' && i + 1 < html.length && html[i + 1] == '>') {
+                    isClosing = true
+                } else if (tagName.isEmpty() && !c.isWhitespace() && !isClosing) {
+                    tagName.append(c)
+                } else if (tagName.isNotEmpty() && (c.isLetterOrDigit() || c == '-' || c == ':' || c == '_')) {
+                    tagName.append(c)
+                }
+            }
+            i++
+        }
+        flushText()
+        return out.toString()
+    }
+
+    private fun bionizePlain(text: String): String {
+        if (text.isBlank()) return text
+        val sb = StringBuilder(text.length + text.length / 4)
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            if (c.isLetterOrDigit()) {
+                var j = i
+                while (j < text.length && (text[j].isLetterOrDigit() || text[j] == '\'' || text[j] == '-')) {
+                    j++
+                }
+                val word = text.substring(i, j)
+                val boldLen = when {
+                    word.length <= 1 -> word.length
+                    word.length <= 3 -> 1
+                    word.length <= 6 -> 2
+                    word.length <= 10 -> 3
+                    else -> (word.length * 0.4).toInt().coerceAtLeast(3)
+                }
+                sb.append("<b>").append(word.substring(0, boldLen)).append("</b>")
+                sb.append(word.substring(boldLen))
+                i = j
+            } else {
+                sb.append(c)
+                i++
+            }
+        }
         return sb.toString()
     }
 }
