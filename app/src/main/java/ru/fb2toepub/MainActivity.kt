@@ -801,6 +801,7 @@ object Fb2Parser {
         var sectionCounter = 0
         var subtitleCounter = 0
         var paragraphDepth = 0
+        var bodySectionOpened = false
 
         val noteRefMap = LinkedHashMap<String, Int>()
         var noteCounter = 0
@@ -825,6 +826,7 @@ object Fb2Parser {
                             inBody = true
                             currentBodyName = parser.getAttributeValue(null, "name") ?: ""
                             inNotesBody = currentBodyName == "notes"
+                            bodySectionOpened = false
                             if (inNotesBody) {
                                 notesBody.append("<section id=\"notes\">")
                             }
@@ -835,9 +837,16 @@ object Fb2Parser {
                             if (inCoverPage && ref.isNotBlank()) coverRef = ref
                             if (inBody && !inNotesBody && ref.isNotBlank() && !inSectionTitle) {
                                 val safeId = ref.replace(Regex("[^A-Za-z0-9_.-]"), "_")
-                                paragraph?.append(
-                                    "<img src=\"images/${esc(safeId)}\" alt=\"Иллюстрация\"/>"
-                                )
+                                val imgTag = "<img src=\"images/${esc(safeId)}\" alt=\"Иллюстрация\"/>"
+                                if (paragraph != null) {
+                                    paragraph.append(imgTag)
+                                } else {
+                                    if (!bodySectionOpened) {
+                                        appendToCurrent("<section>")
+                                        bodySectionOpened = true
+                                    }
+                                    appendToCurrent(imgTag)
+                                }
                             }
                         }
                         "section" -> if (inBody) {
@@ -910,6 +919,21 @@ object Fb2Parser {
                         paragraph != null -> paragraph.append(
                             if (bionic) bionize(value) else esc(value)
                         )
+                        inBody && !inNotesBody && value.isNotBlank() -> {
+                            // текст вне <p> (например, вступление)
+                            if (!bodySectionOpened) {
+                                appendToCurrent("<section>")
+                                bodySectionOpened = true
+                            }
+                            appendToCurrent("<p>")
+                            appendToCurrent(if (bionic) bionize(value) else esc(value))
+                            appendToCurrent("</p>")
+                        }
+                        inNotesBody && value.isNotBlank() -> {
+                            appendToCurrent("<p>")
+                            appendToCurrent(esc(value))
+                            appendToCurrent("</p>")
+                        }
                         inBookTitle -> title += value
                         inAuthor && authorParts.isNotEmpty() -> {
                             authorParts[authorParts.lastIndex] =
@@ -926,10 +950,13 @@ object Fb2Parser {
                         "body" -> {
                             if (inNotesBody) {
                                 notesBody.append("</section>")
+                            } else if (bodySectionOpened) {
+                                body.append("</section>")
                             }
                             inBody = false
                             inNotesBody = false
                             currentBodyName = ""
+                            bodySectionOpened = false
                         }
                         "coverpage" -> inCoverPage = false
                         "title" -> if (inBody && inSectionTitle) {
@@ -1072,6 +1099,9 @@ object EpubWriter {
             .apply { timeZone = TimeZone.getTimeZone("UTC") }
             .format(Date())
 
+        // Проставляем якоря страниц каждые ~1800 символов
+        val (pagedHtml, pageCount) = injectPageAnchors(book.html, 1800)
+
         val htmlContent = buildString {
             append("""<?xml version="1.0" encoding="UTF-8"?>""")
             append("""<!DOCTYPE html>""")
@@ -1080,16 +1110,32 @@ object EpubWriter {
             append("""<title>${esc(book.title)}</title>""")
             append("""<link rel="stylesheet" type="text/css" href="style.css"/>""")
             append("""</head><body>""")
-            append(book.html)
+            append(pagedHtml)
             append(book.notesHtml)
             append("</body></html>")
         }
+
+        val coverHtml = if (book.cover != null) {
+            buildString {
+                append("""<?xml version="1.0" encoding="UTF-8"?>""")
+                append("""<!DOCTYPE html>""")
+                append("""<html xmlns="http://www.w3.org/1999/xhtml">""")
+                append("""<head><meta charset="UTF-8"/><title>Обложка</title>""")
+                append("""<link rel="stylesheet" type="text/css" href="style.css"/></head><body>""")
+                append("""<div style="text-align:center; margin:0; padding:0;">""")
+                append("""<img src="images/${esc(book.cover.id)}" alt="Обложка" style="max-width:100%; max-height:100%;"/></div>""")
+                append("""</body></html>""")
+            }
+        } else null
 
         val manifestItems = StringBuilder()
         manifestItems.append("""<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>""")
         manifestItems.append("""<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>""")
         manifestItems.append("""<item id="style" href="style.css" media-type="text/css"/>""")
         manifestItems.append("""<item id="text" href="text.xhtml" media-type="application/xhtml+xml"/>""")
+        if (coverHtml != null) {
+            manifestItems.append("""<item id="coverpage" href="cover.xhtml" media-type="application/xhtml+xml"/>""")
+        }
 
         val imageItems = mutableListOf<ZipEntryData>()
         for (img in book.images) {
@@ -1113,12 +1159,16 @@ object EpubWriter {
             append("""<dc:creator>${esc(book.author)}</dc:creator>""")
             append("""<dc:language>ru</dc:language>""")
             append("""<dc:date>$now</dc:date>""")
+            append("""<meta name="page-progression-direction" content="ltr"/>""")
             append(coverMeta)
             append("""</metadata>""")
             append("""<manifest>""")
             append(manifestItems)
             append("""</manifest>""")
             append("""<spine toc="ncx">""")
+            if (coverHtml != null) {
+                append("""<itemref idref="coverpage" linear="yes"/>""")
+            }
             append("""<itemref idref="text"/>""")
             append("""</spine>""")
             append("""</package>""")
@@ -1152,8 +1202,8 @@ object EpubWriter {
             append("""<head>""")
             append("""<meta name="dtb:uid" content="$uuid"/>""")
             append("""<meta name="dtb:depth" content="$maxDepth"/>""")
-            append("""<meta name="dtb:totalPageCount" content="0"/>""")
-            append("""<meta name="dtb:maxPageNumber" content="0"/>""")
+            append("""<meta name="dtb:totalPageCount" content="$pageCount"/>""")
+            append("""<meta name="dtb:maxPageNumber" content="$pageCount"/>""")
             append("""</head>""")
             append("""<docTitle><text>${esc(book.title)}</text></docTitle>""")
             append("""<docAuthor><text>${esc(book.author)}</text></docAuthor>""")
@@ -1163,7 +1213,18 @@ object EpubWriter {
             } else {
                 append(buildNcxPoints(book.toc))
             }
-            append("""</navMap></ncx>""")
+            append("""</navMap>""")
+            if (pageCount > 0) {
+                append("""<pageList>""")
+                for (p in 1..pageCount) {
+                    append("""<pageTarget id="page-$p" type="normal" value="$p">""")
+                    append("""<navLabel><text>$p</text></navLabel>""")
+                    append("""<content src="text.xhtml#page-$p"/>""")
+                    append("""</pageTarget>""")
+                }
+                append("""</pageList>""")
+            }
+            append("""</ncx>""")
         }
 
         val boldWeight = if (thick) "900" else "700"
@@ -1204,9 +1265,50 @@ object EpubWriter {
             put("OEBPS/toc.ncx", ncx.toByteArray(Charsets.UTF_8))
             put("OEBPS/style.css", style.toByteArray(Charsets.UTF_8))
             put("OEBPS/text.xhtml", htmlContent.toByteArray(Charsets.UTF_8))
+            if (coverHtml != null) {
+                put("OEBPS/cover.xhtml", coverHtml.toByteArray(Charsets.UTF_8))
+            }
             for (item in imageItems) put(item.name, item.bytes)
         }
         return baos.toByteArray()
+    }
+
+    /**
+     * Вставляет <a id="page-N"/> в HTML примерно каждые step символов,
+     * не разрывая теги. Возвращает (новый HTML, количество страниц).
+     */
+    private fun injectPageAnchors(html: String, step: Int): Pair<String, Int> {
+        val sb = StringBuilder(html.length + html.length / 50)
+        var sinceLast = 0
+        var page = 0
+        var inTag = false
+        var i = 0
+        while (i < html.length) {
+            val c = html[i]
+            if (!inTag) {
+                if (c == '<') {
+                    inTag = true
+                    sb.append(c)
+                } else {
+                    if (sinceLast >= step) {
+                        page++
+                        sb.append("<a id=\"page-$page\"></a>")
+                        sinceLast = 0
+                    }
+                    sb.append(c)
+                    sinceLast++
+                }
+            } else {
+                sb.append(c)
+                if (c == '>') inTag = false
+            }
+            i++
+        }
+        if (page == 0) {
+            page = 1
+            sb.insert(0, "<a id=\"page-1\"></a>")
+        }
+        return sb.toString() to page
     }
 
     private data class ZipEntryData(val name: String, val bytes: ByteArray)
@@ -1270,7 +1372,7 @@ object EpubBionic {
 
     private val SKIP_TAGS = setOf(
         "script", "style", "title", "head", "meta", "link",
-        "b", "strong", "code", "pre", "img", "br", "hr"
+        "b", "strong", "code", "pre", "img", "br", "hr", "a"
     )
 
     fun bionizeEpub(bytes: ByteArray, thick: Boolean = false): ByteArray {
