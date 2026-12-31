@@ -1346,7 +1346,7 @@ object EpubBionic {
             "b { font-weight: 900; text-shadow: 0 0 0.3px currentColor; }"
         else
             "b { font-weight: 700; }"
-        val regex = Regex("""b\s*\{[^}]*font-weight\s*:[^}]*}""")
+        val regex = Regex("""b\s*\{[^{}]*font-weight\s*:[^{}]*\}""")
         if (regex.containsMatchIn(css)) {
             return css.replace(regex, boldRule)
         }
