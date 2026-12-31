@@ -920,7 +920,6 @@ object Fb2Parser {
                             if (bionic) bionize(value) else esc(value)
                         )
                         inBody && !inNotesBody && value.isNotBlank() -> {
-                            // текст вне <p> (например, вступление)
                             if (!bodySectionOpened) {
                                 appendToCurrent("<section>")
                                 bodySectionOpened = true
@@ -1099,9 +1098,6 @@ object EpubWriter {
             .apply { timeZone = TimeZone.getTimeZone("UTC") }
             .format(Date())
 
-        // Проставляем якоря страниц каждые ~1800 символов
-        val (pagedHtml, pageCount) = injectPageAnchors(book.html, 1800)
-
         val htmlContent = buildString {
             append("""<?xml version="1.0" encoding="UTF-8"?>""")
             append("""<!DOCTYPE html>""")
@@ -1110,7 +1106,7 @@ object EpubWriter {
             append("""<title>${esc(book.title)}</title>""")
             append("""<link rel="stylesheet" type="text/css" href="style.css"/>""")
             append("""</head><body>""")
-            append(pagedHtml)
+            append(book.html)
             append(book.notesHtml)
             append("</body></html>")
         }
@@ -1159,7 +1155,6 @@ object EpubWriter {
             append("""<dc:creator>${esc(book.author)}</dc:creator>""")
             append("""<dc:language>ru</dc:language>""")
             append("""<dc:date>$now</dc:date>""")
-            append("""<meta name="page-progression-direction" content="ltr"/>""")
             append(coverMeta)
             append("""</metadata>""")
             append("""<manifest>""")
@@ -1202,8 +1197,6 @@ object EpubWriter {
             append("""<head>""")
             append("""<meta name="dtb:uid" content="$uuid"/>""")
             append("""<meta name="dtb:depth" content="$maxDepth"/>""")
-            append("""<meta name="dtb:totalPageCount" content="$pageCount"/>""")
-            append("""<meta name="dtb:maxPageNumber" content="$pageCount"/>""")
             append("""</head>""")
             append("""<docTitle><text>${esc(book.title)}</text></docTitle>""")
             append("""<docAuthor><text>${esc(book.author)}</text></docAuthor>""")
@@ -1214,16 +1207,6 @@ object EpubWriter {
                 append(buildNcxPoints(book.toc))
             }
             append("""</navMap>""")
-            if (pageCount > 0) {
-                append("""<pageList>""")
-                for (p in 1..pageCount) {
-                    append("""<pageTarget id="page-$p" type="normal" value="$p">""")
-                    append("""<navLabel><text>$p</text></navLabel>""")
-                    append("""<content src="text.xhtml#page-$p"/>""")
-                    append("""</pageTarget>""")
-                }
-                append("""</pageList>""")
-            }
             append("""</ncx>""")
         }
 
@@ -1271,44 +1254,6 @@ object EpubWriter {
             for (item in imageItems) put(item.name, item.bytes)
         }
         return baos.toByteArray()
-    }
-
-    /**
-     * Вставляет <a id="page-N"/> в HTML примерно каждые step символов,
-     * не разрывая теги. Возвращает (новый HTML, количество страниц).
-     */
-    private fun injectPageAnchors(html: String, step: Int): Pair<String, Int> {
-        val sb = StringBuilder(html.length + html.length / 50)
-        var sinceLast = 0
-        var page = 0
-        var inTag = false
-        var i = 0
-        while (i < html.length) {
-            val c = html[i]
-            if (!inTag) {
-                if (c == '<') {
-                    inTag = true
-                    sb.append(c)
-                } else {
-                    if (sinceLast >= step) {
-                        page++
-                        sb.append("<a id=\"page-$page\"></a>")
-                        sinceLast = 0
-                    }
-                    sb.append(c)
-                    sinceLast++
-                }
-            } else {
-                sb.append(c)
-                if (c == '>') inTag = false
-            }
-            i++
-        }
-        if (page == 0) {
-            page = 1
-            sb.insert(0, "<a id=\"page-1\"></a>")
-        }
-        return sb.toString() to page
     }
 
     private data class ZipEntryData(val name: String, val bytes: ByteArray)
