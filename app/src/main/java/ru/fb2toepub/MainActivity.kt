@@ -37,15 +37,16 @@ class MainActivity : Activity() {
     private lateinit var progress: ProgressBar
     private lateinit var convertButton: Button
     private lateinit var folderButton: Button
-    private lateinit var fileButton: Button
+    private lateinit var fileFb2Button: Button
+    private lateinit var fileEpubButton: Button
     private lateinit var bionicButton: Button
-    private lateinit var modeButton: Button
     private lateinit var thickButton: Button
     private var bionicEnabled = false
-    private var epubMode = false
     private var thickEnabled = false
+    private var epubMode = false
     private val executor = Executors.newSingleThreadExecutor()
-    private val pickCode = 100
+    private val pickFb2Code = 100
+    private val pickEpubCode = 102
     private val folderCode = 101
 
     private val brown = Color.rgb(78, 43, 23)
@@ -102,37 +103,25 @@ class MainActivity : Activity() {
 
         content.addView(makeDivider())
 
-        modeButton = makeVintageButton("✧  РЕЖИМ: FB2 → EPUB  ✧")
-        modeButton.setOnClickListener {
-            epubMode = !epubMode
-            if (epubMode) {
-                modeButton.text = "✦  РЕЖИМ: EPUB → EPUB (БИОНИКА)  ✦"
-                fileButton.text = "✧  ВЫБРАТЬ КНИГИ EPUB  ✧"
-                bionicButton.isEnabled = false
-                bionicButton.alpha = 0.55f
-                bionicButton.text = "✦  БИОНИЧЕСКИЙ ШРИФТ: ВКЛ  ✦"
-            } else {
-                modeButton.text = "✧  РЕЖИМ: FB2 → EPUB  ✧"
-                fileButton.text = "✧  ВЫБРАТЬ КНИГИ FB2  ✧"
-                bionicButton.isEnabled = true
-                bionicButton.alpha = 1f
-                bionicButton.text = if (bionicEnabled)
-                    "✦  БИОНИЧЕСКИЙ ШРИФТ: ВКЛ  ✦"
-                else
-                    "✧  БИОНИЧЕСКИЙ ШРИФТ: ВЫКЛ  ✧"
-            }
+        fileFb2Button = makeVintageButton("✧  ВЫБРАТЬ FB2 → EPUB  ✧")
+        fileFb2Button.setOnClickListener {
+            epubMode = false
+            bionicButton.isEnabled = true
+            bionicButton.alpha = 1f
+            bionicButton.text = if (bionicEnabled)
+                "✦  БИОНИЧЕСКИЙ ШРИФТ: ВКЛ  ✦"
+            else
+                "✧  БИОНИЧЕСКИЙ ШРИФТ: ВЫКЛ  ✧"
+            pickFiles(pickFb2Code)
         }
 
-        fileButton = makeVintageButton("✧  ВЫБРАТЬ КНИГИ FB2  ✧")
-        fileButton.setOnClickListener {
-            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-            }
-            startActivityForResult(intent, pickCode)
+        fileEpubButton = makeVintageButton("✧  ВЫБРАТЬ EPUB → EPUB (БИОНИКА)  ✧")
+        fileEpubButton.setOnClickListener {
+            epubMode = true
+            bionicButton.isEnabled = false
+            bionicButton.alpha = 0.55f
+            bionicButton.text = "✦  БИОНИЧЕСКИЙ ШРИФТ: ВКЛ  ✦"
+            pickFiles(pickEpubCode)
         }
 
         folderButton = makeVintageButton("✧  ВЫБРАТЬ ПАПКУ СОХРАНЕНИЯ  ✧")
@@ -189,8 +178,8 @@ class MainActivity : Activity() {
         convertButton.alpha = 0.55f
         convertButton.setOnClickListener { startConversion() }
 
-        content.addView(modeButton)
-        content.addView(fileButton)
+        content.addView(fileFb2Button)
+        content.addView(fileEpubButton)
         content.addView(folderButton)
         content.addView(bionicButton)
         content.addView(thickButton)
@@ -219,6 +208,17 @@ class MainActivity : Activity() {
         )
 
         setContentView(root)
+    }
+
+    private fun pickFiles(requestCode: Int) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        startActivityForResult(intent, requestCode)
     }
 
     private fun makeDivider(): View {
@@ -298,7 +298,7 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK || data == null) return
 
-        if (requestCode == pickCode) {
+        if (requestCode == pickFb2Code || requestCode == pickEpubCode) {
             files.clear()
             val clip = data.clipData
             if (clip != null) {
@@ -357,10 +357,10 @@ class MainActivity : Activity() {
         val useThick = thickEnabled
 
         convertButton.isEnabled = false
-        fileButton.isEnabled = false
+        fileFb2Button.isEnabled = false
+        fileEpubButton.isEnabled = false
         folderButton.isEnabled = false
         bionicButton.isEnabled = false
-        modeButton.isEnabled = false
         thickButton.isEnabled = false
         progress.progress = 0
 
@@ -380,11 +380,12 @@ class MainActivity : Activity() {
                         ?.use { it.readBytes() }
                         ?: throw Exception("Не удалось прочитать файл")
 
-                    if (useEpubMode) {
-                        if (sourceBytes.size < 4 ||
-                            sourceBytes[0] != 'P'.code.toByte() ||
-                            sourceBytes[1] != 'K'.code.toByte()
-                        ) {
+                    val isZip = sourceBytes.size >= 4 &&
+                            sourceBytes[0] == 'P'.code.toByte() &&
+                            sourceBytes[1] == 'K'.code.toByte()
+
+                    if (useEpubMode || isZip) {
+                        if (!isZip) {
                             throw Exception("Файл не является EPUB (ZIP)")
                         }
                         val outBytes = EpubBionic.bionizeEpub(sourceBytes, thick = useThick)
@@ -421,18 +422,11 @@ class MainActivity : Activity() {
                             else errors.take(8).joinToString("\n")
 
                 convertButton.isEnabled = files.isNotEmpty() && folder != null
-                fileButton.isEnabled = true
+                fileFb2Button.isEnabled = true
+                fileEpubButton.isEnabled = true
                 folderButton.isEnabled = true
                 bionicButton.isEnabled = !epubMode
-                modeButton.isEnabled = true
                 thickButton.isEnabled = true
-                if (!epubMode) {
-                    bionicButton.text = if (bionicEnabled)
-                        "✦  БИОНИЧЕСКИЙ ШРИФТ: ВКЛ  ✦"
-                    else
-                        "✧  БИОНИЧЕСКИЙ ШРИФТ: ВЫКЛ  ✧"
-                    bionicButton.alpha = 1f
-                }
 
                 Toast.makeText(
                     this,
